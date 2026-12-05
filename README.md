@@ -1,6 +1,6 @@
 # v4zip
 
-v4zip is a lossless FASTA and FASTQ compressor built on Klein four-group and dihedral DNA symmetry.
+v4zip is a lossless FASTA and FASTQ compressor built on Klein four-group symmetry.
 It restores the original file byte for byte, including headers, letter case,
 ambiguity symbols, line endings, and FASTQ quality scores.
 
@@ -152,7 +152,7 @@ ratio is also approximate. [v3.0 release measurements](https://github.com/michel
 | `mg_5x_snp1.fna` (five strains, 1% SNPs) | 2,936,980 | ≈654,000 | 191,532 | 189,808 | ≈71% | 1.76 / 1.64 |
 
 On a synthetic 120,001 bp locus with 16 bp CRISPR direct repeats and
-palindromic dyads across all four dihedral orientations, v3.1 reduced the DNA
+palindromic dyads across all four Klein V4 orientations, v3.1 reduced the DNA
 stream from 24,723 bytes to 21,994 bytes (an 11.04% reduction, restored byte
 for byte).
 
@@ -220,14 +220,15 @@ bzip2 1.0.8, xz 5.8.3, and zstd 1.5.7.
 ## How compression works
 
 A DNA word, its reverse, its complement, and its reverse complement form a
-set of related sequences under the Klein four-group (and dihedral dyad
-symmetries). v4zip uses these relationships to share prediction statistics and
-find repeated segments. Version 3.1 selects a DNA model using sequence length,
-runs of identical bases, sampled repeat frequency, palindromic dyad density,
-quasi-periodic CRISPR repeat rate, and, for FASTQ, average read length.
-Repetitive inputs use a 4-way canonical repeat index with a hotspot dictionary
-for frequent 16-mers across all four orientations, paired with direct-indexed
-reverse-complement predictors for residual bases.
+set of related sequences under the Klein four-group (including mirror and
+reverse-complement stabilizer dyads). v4zip uses these relationships to share
+prediction statistics and find repeated segments. Version 3.1 selects a DNA
+model using sequence length, runs of identical bases, sampled repeat frequency,
+palindromic dyad density, quasi-periodic CRISPR repeat rate, and, for FASTQ,
+average read length. Repetitive inputs use a 4-way canonical repeat index with
+a hotspot dictionary for frequent 16 bp mirror/dyad motifs across all four V4
+orientations, paired with direct-indexed reverse-complement predictors for
+residual bases.
 [DNA strategy selection](src/detail/genome_profiler.hpp) · [Repeat coding](src/detail/repeat_codec.hpp) · [Predictor](src/detail/predictor_v3.hpp)
 
 The encoder processes DNA, identifiers, and qualities in parallel. For

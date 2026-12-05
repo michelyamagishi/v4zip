@@ -10,7 +10,7 @@ This guide explains how to choose the right `v4zip` command, flags, and partitio
 |---|---|---|---|---|
 | **Viral, Plasmid, Mitochondrial, Small Bacteria** *(e.g. M. genitalium, SARS-CoV-2)* | `< 1.5 Mbp` (< 2 MiB) | High coding density, low repeat rate | `v4zip compress in.fna out.v4z` | Auto-dispatches `coding_small` (`PredictorV3` compact APM); single file is already small (< 500 KB). |
 | **Bacteria & Fungi** *(e.g. E. coli, S. cerevisiae)* | `1.5 Mbp – 50 Mbp` | Coding-rich, moderate repeats & palindromes | `v4zip compress in.fna out.v4z` | Auto-dispatches `coding_large` (`PredictorV3` 37 experts + `rc8/9/10` + 4-way `k=13` match). |
-| **Multi-Strain Pan-Genomes & CRISPR/Transposon Loci** *(e.g. 5–100 bacterial strains)* | `2 Mbp – 500 Mbp` | High canonical 16-mer, CRISPR (`20..120` bp) or palindromic dyad repeats | `v4zip compress pangenome.fna out.v4z` *(or add `--split 20M` for transfer)* | Auto-dispatches `repeat_heavy` (`RepeatDnaCodec` 4-way $D_4$ LZ + 64-entry Hotspot Index Table); achieves 3×–20× compression over single-strain baselines. |
+| **Multi-Strain Pan-Genomes & CRISPR/Transposon Loci** *(e.g. 5–100 bacterial strains)* | `2 Mbp – 500 Mbp` | High canonical 16-mer, CRISPR (`20..120` bp) or palindromic dyad repeats | `v4zip compress pangenome.fna out.v4z` *(or add `--split 20M` for transfer)* | Auto-dispatches `repeat_heavy` (`RepeatDnaCodec` 4-way $V_4$ LZ + 64-entry Hotspot Index Table); achieves 3×–20× compression over single-strain baselines. |
 | **Low-Complexity / Tandem-Repeat Sequences** *(centromeres, telomeres, homopolymers)* | Any | `run_rate >= 0.25` | `v4zip compress seq.fna out.v4z` | Auto-dispatches `low_complex` (boosted run-length smoothing and fast local adaptation). |
 | **Illumina / Short-Read FASTQ** *(medium runs)* | `1 MiB – 500 MiB` | Fragmented short reads + quality scores | `v4zip fastq compress in.fastq out.v4zq` | Auto-dispatches `short_reads` (`k0 = 9`) + 8-expert `QualityModel` v4. |
 | **Large FASTQ Runs / Multi-Core Speedup** | `> 200 MiB` (up to tens of GiB) | High read count (4-line records) | `v4zip fastq compress in.fastq out.v4zm --chunk-size 32M` | Compresses up to 4 biological 4-line-aligned chunks concurrently (~1.8×–3× faster) and emits standalone `.partXXXX.v4z` files. |
@@ -45,7 +45,7 @@ cmp m_genitalium.fna restored.fna
 
 ### Case C: Pan-Genomes, Multi-Strain Collections & CRISPR Arrays
 - **Profile:** Multiple strains of the same species (with 0.1%–5% SNPs) or genomes rich in CRISPR direct-repeat arrays (`20..120` bp period) and palindromic dyads.
-- **What happens internally:** `GenomeProfiler` detects `repeat_16_rate >= 0.30`, `crispr_array_rate >= 0.08`, or `palindrome_dyad_rate >= 0.18` and routes to `RepeatDnaCodec` (4-way $D_4$ self-index + 64-entry Hotspot Index Table + `PredictorV3` for SNP residuals).
+- **What happens internally:** `GenomeProfiler` detects `repeat_16_rate >= 0.30`, `crispr_array_rate >= 0.08`, or `palindrome_dyad_rate >= 0.18` and routes to `RepeatDnaCodec` (4-way $V_4$ self-index + 64-entry Hotspot Index Table + `PredictorV3` for SNP residuals).
 - **Important tip:** If you want **maximum cross-strain compression**, keep all strains in one global stream (use `--split` if you need smaller files for transfer, NOT `--chunk-size`, because `--chunk-size` isolates each chunk and prevents later chunks from referencing earlier strains!).
 
 ```bash

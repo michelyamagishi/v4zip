@@ -14,7 +14,7 @@ All `v3.1` and `v3.0` measurements were run on **Apple M5, macOS, AppleClang 21*
 
 ## 2. Synthetic CRISPR & Palindromic Dyad Locus (120,001 bp)
 
-A synthetic genomic locus containing 64 canonical 16-bp CRISPR direct repeats and palindromic dyads under all 4 dihedral $D_4$ transformations (`I`, `R`, `C`, `RC`) interspersed with unique 24-bp spacers:
+A synthetic genomic locus containing 64 canonical 16-bp CRISPR direct repeats and palindromic dyads under all 4 Klein $V_4$ transformations (`I`, `R`, `C`, `RC`) interspersed with unique 24-bp spacers:
 
 | Codec | DNA Stream Size | Bits / Base | Gain | Lossless |
 |---|---:|---:|---:|:---:|
