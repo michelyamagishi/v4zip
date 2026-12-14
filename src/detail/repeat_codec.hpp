@@ -2,11 +2,13 @@
 #include "bytes.hpp"
 #include "hash.hpp"
 #include "predictor_v3.hpp"
+#include "predictor_v3_legacy.hpp"
 #include "range.hpp"
 #include "v4zip/dna.hpp"
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <unordered_map>
 #include <vector>
 
 namespace v4zip::detail {
@@ -20,11 +22,45 @@ class RepeatDnaCodec {
 public:
     static Bytes encode(const Bytes& dna, const DnaConfig& config) {
         const std::size_t n = dna.size();
+        const std::uint64_t mask = word_mask(K);
+
+        // Pre-scan dna to build CRISPR / palindrome hotspot dictionary (up to 64 canonical 16-mers)
+        std::vector<std::uint64_t> dict;
+        if (n >= K) {
+            std::unordered_map<std::uint64_t, std::size_t> counts;
+            std::uint64_t run_w = 0;
+            for (std::size_t j = 0; j < n; ++j) {
+                run_w = ((run_w << 2) | (dna[j] & 3u)) & mask;
+                if (j + 1 >= K) {
+                    const auto rev = reverse_word(run_w, K);
+                    if (rev == run_w || (rev ^ mask) == run_w) ++counts[canonical_word(run_w, K).word];
+                }
+            }
+            std::vector<std::pair<std::size_t, std::uint64_t>> cand;
+            for (const auto& [word, count] : counts) {
+                if (count >= 3) cand.emplace_back(count, word);
+            }
+            std::sort(cand.begin(), cand.end(), [](const auto& a, const auto& b) {
+                if (a.first != b.first) return a.first > b.first;
+                return a.second < b.second;
+            });
+            const std::size_t lim = std::min(cand.size(), std::size_t{64});
+            dict.reserve(lim);
+            for (std::size_t d = 0; d < lim; ++d) dict.push_back(cand[d].second);
+        }
+
+        auto find_dict = [&](std::uint64_t cword) -> int {
+            for (std::size_t d = 0; d < dict.size(); ++d) {
+                if (dict[d] == cword) return static_cast<int>(d);
+            }
+            return -1;
+        };
+
         // Hash table: canonical 16-mer -> last 2 positions (packed (pos << 2) | transform)
         const std::size_t tbl_size = std::size_t{1} << 22; // 4M buckets = 64 MB
         struct Entry {
             std::uint64_t tag = UINT64_MAX;
-            std::array<std::uint64_t, 2> pos{};
+            std::array<std::uint64_t, 4> pos{};
         };
         std::vector<Entry> table(tbl_size);
 
@@ -33,7 +69,6 @@ public:
         DnaConfig lit_cfg;
         lit_cfg.format_version = config.format_version;
 
-        const std::uint64_t mask = word_mask(K);
         std::uint64_t w = 0;
         std::size_t lit_start = 0;
         std::size_t i = 0;
@@ -52,6 +87,8 @@ public:
             const auto canon = canonical_word(word, K);
             auto& row = table[hash_word(canon.word) & (tbl_size - 1)];
             if (row.tag != canon.word) { row.tag = canon.word; row.pos = {}; }
+            row.pos[3] = row.pos[2];
+            row.pos[2] = row.pos[1];
             row.pos[1] = row.pos[0];
             row.pos[0] = (std::uint64_t(end_pos) << 2) | canon.transform;
         };
@@ -115,6 +152,17 @@ public:
                 }
             }
 
+            const int d_idx = find_dict(canon.word);
+            if (best_len < MIN_MATCH && d_idx >= 0) {
+                const std::size_t cur_start = i + 1 - K;
+                flush_lits(cur_start);
+                tokens.push_back(static_cast<std::uint8_t>(5u + canon.transform));
+                varint(tokens, static_cast<std::size_t>(d_idx));
+                i = cur_start + K;
+                lit_start = i;
+                continue;
+            }
+
             if (best_len >= MIN_MATCH) {
                 const std::size_t cur_start = i + 1 - K;
                 flush_lits(cur_start);
@@ -135,7 +183,7 @@ public:
             ++i;
         }
         flush_lits(n);
-
+        table.clear(); table.shrink_to_fit();
         // Compress literals with PredictorV3 and tokens with Zstd-19
         PredictorV3 model(DnaStrategy::coding_large);
         RangeEncoder enc;
@@ -148,6 +196,10 @@ public:
         const Bytes enc_toks = pack(tokens);
 
         Bytes out;
+        varint(out, dict.size());
+        for (std::size_t d = 0; d < dict.size(); ++d) {
+            varint(out, dict[d]);
+        }
         varint(out, literals.size());
         varint(out, tokens.size());
         varint(out, enc_toks.size());
@@ -156,28 +208,48 @@ public:
         return out;
     }
 
-    static Bytes decode(const Bytes& payload, std::size_t expected_dna) {
+    static Bytes decode(const Bytes& payload, std::size_t expected_dna, unsigned format_version = 4) {
         std::size_t pos = 0;
+        std::vector<std::uint64_t> dict;
+        if (format_version >= 4) {
+            const std::size_t dict_size = read_size(payload, pos);
+            if (dict_size > 64) fail("invalid repeat dict size");
+            dict.resize(dict_size);
+            for (std::size_t d = 0; d < dict_size; ++d) {
+                dict[d] = read_size(payload, pos);
+                if (dict[d] > 0xFFFFFFFFull) fail("invalid repeat dict word");
+            }
+        }
+
         const std::size_t lit_count = read_size(payload, pos);
         const std::size_t tok_raw_size = read_size(payload, pos);
         const std::size_t tok_enc_size = read_size(payload, pos);
+        if (tok_raw_size > expected_dna * 2 + 64) fail("invalid repeat token size");
         if (tok_enc_size > payload.size() - pos) fail("truncated repeat tokens");
         const Bytes tokens = unpack(payload.data() + pos, tok_enc_size, tok_raw_size);
         pos += tok_enc_size;
         const Bytes enc_lits(payload.begin() + static_cast<std::ptrdiff_t>(pos), payload.end());
 
         if (lit_count > expected_dna) fail("invalid repeat literal count");
-        PredictorV3 model(DnaStrategy::coding_large);
         RangeDecoder dec(enc_lits);
         Bytes literals;
         literals.reserve(lit_count);
-        for (std::size_t j = 0; j < lit_count; ++j) {
-            const auto base = dec.get(model.predict(literals, j));
-            literals.push_back(static_cast<std::uint8_t>(base));
-            model.observe(base, j);
+        if (format_version == 3) {
+            PredictorV3Legacy model(DnaStrategy::coding_large);
+            for (std::size_t j = 0; j < lit_count; ++j) {
+                const auto base = dec.get(model.predict(literals, j));
+                literals.push_back(static_cast<std::uint8_t>(base));
+                model.observe(base, j);
+            }
+        } else {
+            PredictorV3 model(DnaStrategy::coding_large);
+            for (std::size_t j = 0; j < lit_count; ++j) {
+                const auto base = dec.get(model.predict(literals, j));
+                literals.push_back(static_cast<std::uint8_t>(base));
+                model.observe(base, j);
+            }
         }
         dec.finish();
-
         Bytes out;
         out.reserve(expected_dna);
         std::size_t tp = 0, lp = 0;
@@ -202,6 +274,13 @@ public:
                 } else {
                     if (mlen > src + 1) fail("invalid reverse repeat match");
                     for (std::size_t k = 0; k < mlen; ++k) out.push_back(static_cast<std::uint8_t>(out[src - k] ^ comp));
+                }
+            } else if (kind >= 5 && kind <= 8) {
+                const std::size_t d_idx = read_size(tokens, tp);
+                if (d_idx >= dict.size() || K > expected_dna - out.size()) fail("invalid dict repeat token");
+                const std::uint64_t w = transform_word(dict[d_idx], K, kind - 5);
+                for (unsigned k = 0; k < K; ++k) {
+                    out.push_back(static_cast<std::uint8_t>((w >> (2 * (K - 1 - k))) & 3u));
                 }
             } else {
                 fail("invalid repeat token");

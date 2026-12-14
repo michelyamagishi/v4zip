@@ -30,6 +30,25 @@ cmp example.fastq restored.fastq
 Both `cmp` commands exit silently when the files match. v4zip requires a new
 output filename for each compression or decompression.
 
+### Partitioning large files
+
+To slice a compressed archive into exact-size volumes (`.001`, `.002`, ...)
+without losing cross-file compression efficiency, pass `--split SIZE`:
+
+```sh
+./build/v4zip compress genome.fa genome.v4z --split 20M
+./build/v4zip decompress genome.v4z.001 restored.fa
+```
+
+To split large FASTA or FASTQ inputs along record boundaries and compress
+independent `.partXXXX.v4z` chunks in parallel with a `.v4zm` manifest, pass
+`--chunk-size SIZE`:
+
+```sh
+./build/v4zip fastq compress reads.fastq reads.v4zm --chunk-size 32M
+./build/v4zip fastq decompress reads.v4zm restored.fastq
+```
+
 ## Build and install
 
 Use a 64-bit POSIX system with a C++17 compiler, CMake 3.16 or later, and
@@ -118,19 +137,24 @@ headers and line endings.
 </details>
 
 <details>
-<summary>Apple M5 results from the v3.0 release</summary>
+<summary>Apple M5 results (v3.0 and v3.1)</summary>
 
-The release reports these measurements on an Apple M5 with macOS and
-AppleClang 21, with SHA-256 verification of restored files. Its FASTQ sample
-is ERR000589. The v2.1 size for the five-strain dataset is approximate, so its
-reported size ratio is also approximate. [v3.0 release measurements](https://github.com/michelyamagishi/v4zip/blob/v3.0/README.md#benchmarks)
+These measurements were recorded on an Apple M5 with macOS and AppleClang 21,
+with SHA-256 verification of restored files. The FASTQ sample is ERR000589.
+The v2.1 size for the five-strain dataset is approximate, so its reported size
+ratio is also approximate. [v3.0 release measurements](https://github.com/michelyamagishi/v4zip/blob/v3.0/README.md#benchmarks) · [Detailed v3.1 benchmarks](docs/benchmarks.md)
 
-| Input | Input bytes | v2.1 archive bytes | v3.0 archive bytes | Reduction relative to v2.1 | v3.0 compression / decompression (s) |
-|---|---:|---:|---:|---:|---:|
-| `m_genitalium.fna` | 587,389 | 130,851 | 130,000 | 0.65% | 1.12 / 1.10 |
-| `e_coli_k12.fna` | 4,699,745 | 1,098,231 | 1,094,427 | 0.35% | 9.89 / 10.27 |
-| `err000589_10k.fastq` | 1,457,148 | 437,403 | 405,047 | 7.40% | 0.85 / 0.75 |
-| `mg_5x_snp1.fna` (five strains, 1% SNPs) | 2,936,980 | ≈654,000 | 191,532 | ≈71% | 1.51 / 1.34 |
+| Input | Input bytes | v2.1 archive bytes | v3.0 archive bytes | v3.1 archive bytes | Reduction vs. v2.1 (v3.1) | v3.1 compression / decompression (s) |
+|---|---:|---:|---:|---:|---:|---:|
+| `m_genitalium.fna` | 587,389 | 130,851 | 130,000 | 129,973 | 0.67% | 1.55 / 1.60 |
+| `e_coli_k12.fna` | 4,699,745 | 1,098,231 | 1,094,427 | 1,093,948 | 0.39% | 12.80 / 12.27 |
+| `err000589_10k.fastq` | 1,457,148 | 437,403 | 405,047 | 404,839 | 7.44% | 0.86 / 0.82 |
+| `mg_5x_snp1.fna` (five strains, 1% SNPs) | 2,936,980 | ≈654,000 | 191,532 | 189,808 | ≈71% | 1.76 / 1.64 |
+
+On a synthetic 120,001 bp locus with 16 bp CRISPR direct repeats and
+palindromic dyads across all four Klein V4 orientations, v3.1 reduced the DNA
+stream from 24,723 bytes to 21,994 bytes (an 11.04% reduction, restored byte
+for byte).
 
 </details>
 
@@ -179,31 +203,49 @@ bzip2 1.0.8, xz 5.8.3, and zstd 1.5.7.
 
 ## Compatibility and limits
 
-- v3.0 writes archive format 3 and reads formats 1, 2, and 3 of the rewrite.
-  Anyone receiving a format 3 archive needs a format 3 reader, such as v3.0.
-  v2.1 reads rewrite formats 1 and 2.
+- v3.1 writes archive format 4 and reads formats 1, 2, 3, and 4 of the
+  rewrite, restoring v2.1 and v3.0 archives byte for byte with bounded
+  dictionary and decompression limits. Anyone receiving a format 4 archive
+  needs a format 4 reader, such as v3.1 (v3.0 reads formats 1–3; v2.1 reads
+  formats 1 and 2).
 - Archives from the original v4zip implementation predate the rewrite and
   require the original executable.
-- v4zip reads the entire input into memory. Allow additional RAM for the model,
-  intermediate buffers, and output. The default limit for a restored file is
-  1 GiB. For a larger file, pass `--max-output BYTES` to `decompress`, with the
-  limit in bytes. Use `--help` for command syntax and `--verbose` for sizes
-  and elapsed time.
+- v4zip reads single-archive inputs into memory. Allow additional RAM for the
+  model, intermediate buffers, and output, or use `--chunk-size SIZE` to bound
+  input size per chunk and `--split SIZE` to cap output volume sizes. The
+  default limit for a restored file is 1 GiB; for a larger file, pass
+  `--max-output BYTES` to `decompress`, with the limit in bytes. Use `--help`
+  for command syntax and `--verbose` for sizes and elapsed time.
 
 ## How compression works
 
 A DNA word, its reverse, its complement, and its reverse complement form a
-set of related sequences under the Klein four-group. v4zip uses these
-relationships to share prediction statistics and find repeated segments.
-Version 3 selects a DNA model using sequence length, runs of identical bases,
-sampled repeat frequency, and, for FASTQ, average read length. Repetitive
-inputs can use matches to earlier segments in any of the four orientations.
-[DNA strategy selection](src/detail/genome_profiler.hpp) · [Repeat coding](src/detail/repeat_codec.hpp)
+set of related sequences under the Klein four-group (including mirror and
+reverse-complement stabilizer dyads). v4zip uses these relationships to share
+prediction statistics and find repeated segments. Version 3.1 selects a DNA
+model using sequence length, runs of identical bases, sampled repeat frequency,
+palindromic dyad density, quasi-periodic CRISPR repeat rate, and, for FASTQ,
+average read length. Repetitive inputs use a 4-way canonical repeat index with
+a hotspot dictionary for frequent 16 bp mirror/dyad motifs across all four V4
+orientations, paired with direct-indexed reverse-complement predictors for
+residual bases.
+[DNA strategy selection](src/detail/genome_profiler.hpp) · [Repeat coding](src/detail/repeat_codec.hpp) · [Predictor](src/detail/predictor_v3.hpp)
 
 The encoder processes DNA, identifiers, and qualities in parallel. For
 eligible FASTQ quality strings, it tries both an adaptive quality model and
 Zstandard, then stores the smaller result. Headers, formatting, and quality
-scores are included in the archive sizes above. [Archive encoder](src/archive2.cpp)
+scores are included in the archive sizes above.
+[Archive encoder](src/archive2.cpp) · [Partitioning](src/detail/partition.hpp)
+
+## Documentation
+
+Additional guides in [`docs/`](docs/):
+
+- [User guide](docs/user-guide.md) — selection guide and examples by genome type, size, complexity, and transfer channel.
+- [Architecture](docs/architecture.md) — `GenomeProfiler`, 37-expert `PredictorV3`, `RepeatDnaCodec`, and `QualityModel`.
+- [Partitioning](docs/partitioning.md) — exact-size `--split` volumes and parallel `--chunk-size` manifests (`.v4zm`).
+- [Formats and compatibility](docs/formats-and-compatibility.md) — rewrite formats 1–4 and decoder hardening.
+- [Benchmarks](docs/benchmarks.md) — Apple M5 v3.1 results, synthetic CRISPR/palindrome locus, and partitioning runs.
 
 ## Citation
 

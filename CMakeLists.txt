@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(v4zip VERSION 3.0.0 LANGUAGES CXX)
+project(v4zip VERSION 3.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -37,6 +37,9 @@ target_compile_definitions(v4zip PRIVATE V4ZIP_VERSION="${PROJECT_VERSION}")
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(v4zip PRIVATE -Wall -Wextra -Wpedantic)
 endif()
+
+enable_testing()
+add_test(NAME v4zip_help COMMAND v4zip --help)
 
 # Install
 install(TARGETS v4zip RUNTIME DESTINATION bin)
