@@ -1,0 +1,206 @@
+const TOTAL_BASES: Int;
+const PAGE_CAP: Int;
+const CACHE_INVALIDATE_ON_WRITE: Bool;
+
+type Base = 0..=3;
+
+fn slice_seq(s: Seq<Base>, lo: Int, hi: Int) -> Seq<Base> {
+    if lo >= hi { [] } else { [s[lo]] ++ slice_seq(s, lo + 1, hi) }
+}
+
+fn decode_range(
+    inp: Seq<Base>,
+    swp: Seq<Base>,
+    auto_swap: Bool,
+    prev_end: Int,
+    k: Int,
+    cur_end: Int
+) -> Seq<Base> {
+    if k >= cur_end {
+        []
+    } else {
+        let b = if auto_swap
+        && k >= prev_end
+        && (k - prev_end) < swp.len()
+        && inp[k] == swp[k - prev_end] {
+            swp[k - prev_end]
+        } else {
+            inp[k]
+        };
+        [b] ++ decode_range(inp, swp, auto_swap, prev_end, k + 1, cur_end)
+    }
+}
+
+struct SwapProtocolState {
+    input_seq: Seq<Base>,
+    encoded_cursor: Int,
+    disk_swap: Seq<Base>,
+    lru_cache: Map<Int, Base>,
+    frame_ends: Seq<Int>,
+    frame_flags: Seq<Int>,
+    decoded_seq: Seq<Base>,
+    decode_swap: Seq<Base>,
+    decoded_frames: Int,
+    disk_swap_enabled: Bool,
+}
+
+impl SwapProtocolState {
+    action init() -> SwapProtocolState {
+        let b0 = one_of(0..=1);
+        let b1 = one_of(0..=1);
+        let b2 = one_of(2..=3);
+        let b3 = one_of(0..=1);
+        let use_swap = one_of({false, true});
+        SwapProtocolState {
+            input_seq: [b0, b1, b2, b0, b1, b3],
+            encoded_cursor: 0,
+            disk_swap: [],
+            lru_cache: ({k -> 0 for k in 0..0}),
+            frame_ends: [],
+            frame_flags: [],
+            decoded_seq: [],
+            decode_swap: [],
+            decoded_frames: 0,
+            disk_swap_enabled: use_swap,
+        }
+    }
+
+    action populate_cache_read(self) -> SwapProtocolState {
+        require self.disk_swap.len() > 0;
+        let idx = one_of(0..self.disk_swap.len());
+        Self {
+            ..self,
+            lru_cache: self.lru_cache.update(idx, self.disk_swap[idx]),
+        }
+    }
+
+    action encode_next_page(self) -> SwapProtocolState {
+        require self.encoded_cursor < TOTAL_BASES;
+        let rem = TOTAL_BASES - self.encoded_cursor;
+        let max_span = if rem <= PAGE_CAP { rem } else { PAGE_CAP };
+        let span = one_of(1..=max_span);
+        let next_cur = self.encoded_cursor + span;
+        let cont_choice = one_of({0, 1});
+        let is_cont = if self.encoded_cursor > 0 { cont_choice } else { 0 };
+        let swap_bit = if self.disk_swap_enabled { 2 } else { 0 };
+        let flags = is_cont + swap_bit;
+        let slice = slice_seq(self.input_seq, self.encoded_cursor, next_cur);
+        let next_disk = if self.disk_swap_enabled {
+            self.disk_swap ++ slice
+        } else {
+            self.disk_swap
+        };
+        let valid_keys = {k for k in self.lru_cache.keys() if k < self.disk_swap.len()};
+        let next_cache = if self.disk_swap_enabled && CACHE_INVALIDATE_ON_WRITE {
+            {k -> self.lru_cache[k] for k in valid_keys}
+        } else {
+            self.lru_cache
+        };
+        Self {
+            ..self,
+            encoded_cursor: next_cur,
+            disk_swap: next_disk,
+            lru_cache: next_cache,
+            frame_ends: self.frame_ends.push(next_cur),
+            frame_flags: self.frame_flags.push(flags),
+        }
+    }
+
+    action overwrite_reused_tail_block(self) -> SwapProtocolState {
+        require self.disk_swap_enabled
+        && self.disk_swap.len() > 0
+        && self.encoded_cursor < TOTAL_BASES;
+        let last_idx = self.disk_swap.len() - 1;
+        let stale_val = (self.disk_swap[last_idx] + 1) % 4;
+        let repaired_val = self.input_seq[last_idx];
+        let dirty_cache = if CACHE_INVALIDATE_ON_WRITE {
+            self.lru_cache.remove(last_idx)
+        } else {
+            self.lru_cache.update(last_idx, stale_val)
+        };
+        Self {
+            ..self,
+            disk_swap: self.disk_swap.update(last_idx, repaired_val),
+            lru_cache: dirty_cache,
+        }
+    }
+
+    action decode_next_frame(self) -> SwapProtocolState {
+        require self.encoded_cursor == TOTAL_BASES;
+        require self.decoded_frames < self.frame_ends.len();
+        let f = self.decoded_frames;
+        let prev_end = if f == 0 { 0 } else { self.frame_ends[f - 1] };
+        let cur_end = self.frame_ends[f];
+        let flags = self.frame_flags[f];
+        let auto_swap = (flags / 2) % 2 == 1;
+        let page_bases = decode_range(
+            self.input_seq,
+            self.decode_swap,
+            auto_swap,
+            prev_end,
+            prev_end,
+            cur_end
+        );
+        let next_dec_swap = if auto_swap {
+            self.decode_swap ++ page_bases
+        } else {
+            self.decode_swap
+        };
+        Self {
+            ..self,
+            decoded_seq: self.decoded_seq ++ page_bases,
+            decode_swap: next_dec_swap,
+            decoded_frames: f + 1,
+        }
+    }
+
+    action next(self) -> SwapProtocolState {
+        any {
+            self.populate_cache_read(),
+            self.encode_next_page(),
+            self.overwrite_reused_tail_block(),
+            self.decode_next_frame(),
+        }
+    }
+
+    fn is_done(self) -> Bool {
+        self.encoded_cursor == TOTAL_BASES && self.decoded_frames == self.frame_ends.len()
+    }
+
+    fn lru_cache_coherent_with_disk(self) -> Bool {
+        all k in self.lru_cache.keys() {
+            k < self.disk_swap.len() && self.lru_cache[k] == self.disk_swap[k]
+        }
+    }
+
+    fn swap_flag_auto_detected(self) -> Bool {
+        all f in 0..self.frame_flags.len() {
+            (((self.frame_flags[f] / 2) % 2) == 1) == self.disk_swap_enabled
+        }
+    }
+
+    fn lossless_paged_reconstruction(self) -> Bool {
+        (self.encoded_cursor == TOTAL_BASES && self.decoded_frames == self.frame_ends.len())
+        ==> (self.decoded_seq == self.input_seq)
+    }
+}
+
+model verify_paged_disk_swap {
+    const TOTAL_BASES = 6;
+    const PAGE_CAP = 2;
+    const CACHE_INVALIDATE_ON_WRITE = true;
+    init = SwapProtocolState::init;
+    next = SwapProtocolState::next;
+    terminal = SwapProtocolState::is_done;
+    invariants = [
+        SwapProtocolState::lru_cache_coherent_with_disk,
+        SwapProtocolState::swap_flag_auto_detected,
+        SwapProtocolState::lossless_paged_reconstruction,
+    ];
+}
+
+model bug_missing_cache_invalidation {
+    ..verify_paged_disk_swap;
+    const CACHE_INVALIDATE_ON_WRITE = false;
+    expect = invariant(SwapProtocolState::lru_cache_coherent_with_disk);
+}

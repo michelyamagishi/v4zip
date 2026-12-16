@@ -1,0 +1,270 @@
+const TOTAL_FRAMES: Nat;
+const HEADROOM: Nat;
+const ALLOW_CONTINUE_ON_HARD_SHORTFALL: Bool;
+
+type Phase =
+    | Streaming
+    | PromptSoft
+    | PromptHard
+    | PausedCleanup
+    | Published
+    | Aborted
+
+struct DiskGovernorState {
+    phase: Phase,
+    dest_existed_before: Bool,
+    dest_original_tag: Nat,
+    dest_current_tag: Nat,
+    temp_file_open: Bool,
+    swap_file_open: Bool,
+    flushed_frames: Nat,
+    pending_bytes: Nat,
+    free_bytes: Nat,
+}
+
+impl DiskGovernorState {
+    action init() -> DiskGovernorState {
+        let existed = one_of({false, true});
+        let free0 = one_of(0..=6);
+        let need0 = one_of(1..=3);
+        DiskGovernorState {
+            phase: Streaming,
+            dest_existed_before: existed,
+            dest_original_tag: if existed { 1 } else { 0 },
+            dest_current_tag: if existed { 1 } else { 0 },
+            temp_file_open: !existed,
+            swap_file_open: !existed,
+            flushed_frames: 0,
+            pending_bytes: need0.to_nat(),
+            free_bytes: free0.to_nat(),
+        }
+    }
+
+    action fail_dest_already_exists(self) -> DiskGovernorState {
+        require self.phase == Streaming && self.dest_existed_before;
+        Self {
+            ..self,
+            phase: Aborted,
+            temp_file_open: false,
+            swap_file_open: false,
+        }
+    }
+
+    action flush_frame_within_budget(self) -> DiskGovernorState {
+        require self.phase == Streaming && !self.dest_existed_before;
+        require self.flushed_frames < TOTAL_FRAMES;
+        require self.free_bytes >= self.pending_bytes + HEADROOM;
+        Self {
+            ..self,
+            flushed_frames: self.flushed_frames + 1,
+            free_bytes: (self.free_bytes - self.pending_bytes).to_nat(),
+        }
+    }
+
+    action detect_soft_shortfall(self) -> DiskGovernorState {
+        require self.phase == Streaming && !self.dest_existed_before;
+        require self.flushed_frames < TOTAL_FRAMES;
+        require self.free_bytes >= self.pending_bytes
+        && self.free_bytes < self.pending_bytes + HEADROOM;
+        Self {
+            ..self,
+            phase: PromptSoft,
+        }
+    }
+
+    action detect_hard_shortfall_or_enospc(self) -> DiskGovernorState {
+        require self.phase == Streaming && !self.dest_existed_before;
+        require self.flushed_frames < TOTAL_FRAMES;
+        require self.free_bytes < self.pending_bytes;
+        Self {
+            ..self,
+            phase: PromptHard,
+        }
+    }
+
+    action user_choose_pause(self) -> DiskGovernorState {
+        require self.phase == PromptSoft || self.phase == PromptHard;
+        Self {
+            ..self,
+            phase: PausedCleanup,
+        }
+    }
+
+    action user_free_disk_and_resume(self) -> DiskGovernorState {
+        require self.phase == PausedCleanup;
+        let freed = one_of(1..=4);
+        Self {
+            ..self,
+            phase: Streaming,
+            free_bytes: self.free_bytes + freed.to_nat(),
+        }
+    }
+
+    action user_choose_continue(self) -> DiskGovernorState {
+        require self.phase == PromptSoft
+        || (ALLOW_CONTINUE_ON_HARD_SHORTFALL && self.phase == PromptHard);
+        let next_free = if self.free_bytes >= self.pending_bytes {
+            (self.free_bytes - self.pending_bytes).to_nat()
+        } else {
+            0
+        };
+        let wrote_ok = self.free_bytes >= self.pending_bytes;
+        Self {
+            ..self,
+            phase: if wrote_ok { Streaming } else { Published },
+            flushed_frames: if wrote_ok { self.flushed_frames + 1 } else { self.flushed_frames },
+            free_bytes: next_free,
+            temp_file_open: if wrote_ok { self.temp_file_open } else { false },
+            swap_file_open: if wrote_ok { self.swap_file_open } else { false },
+            dest_current_tag: if wrote_ok { self.dest_current_tag } else { 2 },
+        }
+    }
+
+    action user_choose_abort(self) -> DiskGovernorState {
+        require self.phase == PromptSoft || self.phase == PromptHard || self.phase == PausedCleanup;
+        Self {
+            ..self,
+            phase: Aborted,
+            temp_file_open: false,
+            swap_file_open: false,
+        }
+    }
+
+    action atomic_publish(self) -> DiskGovernorState {
+        require self.phase == Streaming && !self.dest_existed_before;
+        require self.flushed_frames == TOTAL_FRAMES && self.temp_file_open;
+        Self {
+            ..self,
+            phase: Published,
+            dest_current_tag: 2,
+            temp_file_open: false,
+            swap_file_open: false,
+        }
+    }
+
+    action next(self) -> DiskGovernorState {
+        any {
+            self.fail_dest_already_exists(),
+            self.flush_frame_within_budget(),
+            self.detect_soft_shortfall(),
+            self.detect_hard_shortfall_or_enospc(),
+            self.user_choose_pause(),
+            self.user_free_disk_and_resume(),
+            self.user_choose_continue(),
+            self.user_choose_abort(),
+            self.atomic_publish(),
+        }
+    }
+
+    fn is_terminal(self) -> Bool {
+        self.phase == Published || self.phase == Aborted
+    }
+
+    fn never_overwrites_existing_destination(self) -> Bool {
+        self.dest_existed_before
+        ==> (self.dest_current_tag == self.dest_original_tag && self.phase != Published)
+    }
+
+    fn published_implies_complete_frames(self) -> Bool {
+        (self.phase == Published)
+        ==> (
+            self.flushed_frames == TOTAL_FRAMES && !self.temp_file_open && !self.swap_file_open
+            && self.dest_current_tag == 2
+        )
+    }
+
+    fn aborted_leaves_zero_orphan_files(self) -> Bool {
+        (self.phase == Aborted)
+        ==> (
+            !self.temp_file_open && !self.swap_file_open
+            && self.dest_current_tag == self.dest_original_tag
+        )
+    }
+
+    fn governor_inductive_frame(self) -> Bool {
+        (self.flushed_frames <= TOTAL_FRAMES)
+        && (
+            self.dest_existed_before
+            ==> (
+                self.dest_original_tag == 1
+                && self.dest_current_tag == 1
+                && !self.temp_file_open
+                && !self.swap_file_open
+                && self.phase != Published
+                && self.phase != PromptSoft
+                && self.phase != PromptHard
+                && self.phase != PausedCleanup
+            )
+        )
+        && (!self.dest_existed_before ==> self.dest_original_tag == 0)
+        && (
+            (self.phase == Streaming && !self.dest_existed_before)
+            ==> (self.temp_file_open && self.dest_current_tag == 0)
+        )
+        && ((self.phase == PromptSoft) ==> (self.free_bytes >= self.pending_bytes))
+        && (
+            (self.phase == PromptSoft || self.phase == PromptHard || self.phase == PausedCleanup)
+            ==> (
+                !self.dest_existed_before
+                && self.flushed_frames < TOTAL_FRAMES
+                && self.temp_file_open
+                && self.dest_current_tag == 0
+            )
+        )
+        && (
+            (self.phase == Published)
+            ==> (
+                !self.dest_existed_before
+                && self.flushed_frames == TOTAL_FRAMES
+                && !self.temp_file_open
+                && !self.swap_file_open
+                && self.dest_current_tag == 2
+            )
+        )
+        && (
+            (self.phase == Aborted)
+            ==> (
+                !self.temp_file_open && !self.swap_file_open
+                && self.dest_current_tag == self.dest_original_tag
+            )
+        )
+    }
+
+    fn bounded_free_space(self) -> Bool {
+        self.free_bytes <= 10
+    }
+}
+
+model verify_disk_governor_finite {
+    const TOTAL_FRAMES = 3;
+    const HEADROOM = 2;
+    const ALLOW_CONTINUE_ON_HARD_SHORTFALL = false;
+    init = DiskGovernorState::init;
+    next = DiskGovernorState::next;
+    constraints = [DiskGovernorState::bounded_free_space];
+    terminal = DiskGovernorState::is_terminal;
+    invariants = [
+        DiskGovernorState::never_overwrites_existing_destination,
+        DiskGovernorState::published_implies_complete_frames,
+        DiskGovernorState::aborted_leaves_zero_orphan_files,
+    ];
+}
+
+model bug_allow_hard_continue {
+    ..verify_disk_governor_finite;
+    const ALLOW_CONTINUE_ON_HARD_SHORTFALL = true;
+    expect = invariant(DiskGovernorState::published_implies_complete_frames);
+}
+
+model prove_disk_governor_unbounded {
+    const ALLOW_CONTINUE_ON_HARD_SHORTFALL = false;
+    init = DiskGovernorState::init;
+    next = DiskGovernorState::next;
+    inductive = [DiskGovernorState::governor_inductive_frame];
+    invariants = [
+        DiskGovernorState::never_overwrites_existing_destination,
+        DiskGovernorState::published_implies_complete_frames,
+        DiskGovernorState::aborted_leaves_zero_orphan_files,
+    ];
+    deadlock = false;
+}

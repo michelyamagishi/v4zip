@@ -1,6 +1,6 @@
 # Partitioning Strategies (`--split` & `--chunk-size`)
 
-For very large genomes (multi-GiB human assemblies, metagenomes, or deep FASTQ runs) or constrained transfer channels (email, FTP, object-storage multipart upload), `v4zip` provides two orthogonal, lossless partitioning strategies implemented in [`src/detail/partition.hpp`](../src/detail/partition.hpp) and [`src/main.cpp`](../src/main.cpp).
+For very large genomes (multi-GiB human assemblies, metagenomes, or `1 TB+` sequencing runs) or constrained transfer channels (email, FTP, object-storage multipart upload), `v4zip` provides two orthogonal, lossless partitioning strategies implemented in [`src/detail/partition.hpp`](../src/detail/partition.hpp) and [`src/io/archive_stream_pipeline.cpp`](../src/io/archive_stream_pipeline.cpp). Even without `--split` or `--chunk-size`, `v4zip 3.2` automatically streams arbitrarily large inputs as self-delimiting Format 5 frames within bounded host RAM / discrete GPU VRAM (`--memory-limit SIZE`) and interactive disk-space thresholds (`--disk-headroom SIZE`).
 
 The two flags are **mutually exclusive** on `compress` (`v4zip` fails closed if both are supplied).
 
@@ -9,7 +9,7 @@ The two flags are **mutually exclusive** on `compress` (`v4zip` fails closed if 
 Compresses the entire input as a single global archive (preserving **100% of global compression ratio, 0 bytes lost**) and slices the resulting `.v4z` bitstream into exact-size volumes: `OUTPUT.001`, `OUTPUT.002`, ..., `OUTPUT.NNN`.
 
 - **Best for:** Maximum compression ratio + strict file-size limits (email attachments, FTP, FAT32/USB).
-- **Size suffixes:** Decimal bytes or `K` (1024), `M` (1 MiB), `G` (1 GiB).
+- **Size suffixes:** Decimal bytes or `K` (1024), `M` (1 MiB), `G` (1 GiB), `T` (1 TiB).
 
 ```bash
 # Compress into exact 20 MiB volumes

@@ -61,8 +61,8 @@ inline Bytes pack(const Bytes& data) {
     Bytes result(ZSTD_compressBound(data.size()));
     std::unique_ptr<ZSTD_CCtx, decltype(&ZSTD_freeCCtx)> ctx(ZSTD_createCCtx(), &ZSTD_freeCCtx);
     if (!ctx) fail("zstd initialization failed");
-    ZSTD_CCtx_setParameter(ctx.get(), ZSTD_c_compressionLevel, 19);
-    if (data.size() >= 65536) ZSTD_CCtx_setParameter(ctx.get(), ZSTD_c_nbWorkers, 4);
+    ZSTD_CCtx_setParameter(ctx.get(), ZSTD_c_compressionLevel, ZSTD_maxCLevel());
+    if (data.size() >= 65536) ZSTD_CCtx_setParameter(ctx.get(), ZSTD_c_enableLongDistanceMatching, 1);
     const auto n = ZSTD_compress2(ctx.get(), result.data(), result.size(), data.data(), data.size());
     if (ZSTD_isError(n)) fail("zstd compression failed");
     result.resize(n);

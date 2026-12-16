@@ -1,11 +1,19 @@
 #pragma once
 #include "v4zip/dna.hpp"
+#include "v4zip/ontology/historical_sequence_port.hpp"
+
+namespace v4zip::ontology {
+class PersistentHomologyContext;
+}
+
 namespace v4zip::detail {
 struct DnaConfig {
-    unsigned format_version=2;
-    // Offsets in extracted ACGT, including duplicates for empty/ambiguous reads.
+    unsigned format_version = 2;
     std::vector<std::size_t> record_boundaries;
+    bool low_memory_mode = false;
+    ontology::PersistentHomologyContext* persistent_homology = nullptr;
+    ontology::HistoricalSequenceStorePort* history_store = nullptr;
 };
-Bytes encode_dna(const Bytes&,const DnaConfig&);
-Bytes decode_dna(const Bytes&,std::size_t,const DnaConfig&);
+Bytes encode_dna(const Bytes&, const DnaConfig&);
+Bytes decode_dna(const Bytes&, std::size_t, const DnaConfig&);
 }

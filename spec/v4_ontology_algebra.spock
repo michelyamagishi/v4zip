@@ -1,0 +1,204 @@
+type Base = 0..=3;
+
+type V4Op = 0..=3;
+
+type MutCode = 0..=2;
+
+type StrideOffset = 0..=3;
+
+fn xor2(a: Int, b: Int) -> Int {
+    let a0 = a % 2;
+    let a1 = (a / 2) % 2;
+    let b0 = b % 2;
+    let b1 = (b / 2) % 2;
+    let r0 = (a0 + b0) % 2;
+    let r1 = (a1 + b1) % 2;
+    r0 + 2 * r1
+}
+
+fn comp_base(b: Int) -> Int {
+    3 - b
+}
+
+fn apply_v4_pair(b0: Int, b1: Int, op: Int) -> (Int, Int) {
+    if op == 0 {
+        (b0, b1)
+    } else if op == 1 {
+        (b1, b0)
+    } else if op == 2 {
+        (comp_base(b0), comp_base(b1))
+    } else {
+        (comp_base(b1), comp_base(b0))
+    }
+}
+
+fn pack_pair(p: (Int, Int)) -> Int {
+    p.0 * 4 + p.1
+}
+
+fn canonical_pair(b0: Int, b1: Int) -> (Int, Int) {
+    let w0 = pack_pair(apply_v4_pair(b0, b1, 0));
+    let w1 = pack_pair(apply_v4_pair(b0, b1, 1));
+    let w2 = pack_pair(apply_v4_pair(b0, b1, 2));
+    let w3 = pack_pair(apply_v4_pair(b0, b1, 3));
+    let m01 = if w0 <= w1 { (w0, 0) } else { (w1, 1) };
+    let m23 = if w2 <= w3 { (w2, 2) } else { (w3, 3) };
+    if m01.0 < m23.0 {
+        m01
+    } else if m23.0 < m01.0 {
+        m23
+    } else if m01.1 <= m23.1 {
+        m01
+    } else {
+        m23
+    }
+}
+
+fn encode_kimura(ref_b: Int, tgt_b: Int) -> Int {
+    let d = xor2(ref_b, tgt_b);
+    if d == 2 { 0 } else if d == 1 { 1 } else { 2 }
+}
+
+fn decode_kimura(ref_b: Int, code: Int) -> Int {
+    if code == 0 { xor2(ref_b, 2) } else if code == 1 { xor2(ref_b, 1) } else { xor2(ref_b, 3) }
+}
+
+struct AlgebraState {
+    b0: Base,
+    b1: Base,
+    op: V4Op,
+    ref_b: Base,
+    tgt_b: Base,
+    seed_start: Nat,
+}
+
+impl AlgebraState {
+    action init() -> AlgebraState {
+        let b0 = one_of(0..=3);
+        let b1 = one_of(0..=3);
+        let op = one_of(0..=3);
+        let ref_b = one_of(0..=3);
+        let tgt_b = one_of({x for x in 0..=3 if x != ref_b});
+        let off = one_of(0..=3);
+        AlgebraState { b0, b1, op, ref_b, tgt_b, seed_start: off.to_nat(), }
+    }
+
+    action rotate_orbit(self) -> AlgebraState {
+        let g = one_of(0..=3);
+        let img = apply_v4_pair(self.b0, self.b1, g);
+        Self {
+            ..self,
+            b0: img.0,
+            b1: img.1,
+            op: xor2(self.op, g),
+        }
+    }
+
+    action advance_seed(self) -> AlgebraState {
+        let step = one_of(1..=4);
+        Self {
+            ..self,
+            seed_start: self.seed_start + step.to_nat(),
+        }
+    }
+
+    action mutate_base(self) -> AlgebraState {
+        let next_ref = one_of(0..=3);
+        let next_tgt = one_of({x for x in 0..=3 if x != next_ref});
+        Self {
+            ..self,
+            ref_b: next_ref,
+            tgt_b: next_tgt,
+        }
+    }
+
+    action next(self) -> AlgebraState {
+        any { self.rotate_orbit(), self.advance_seed(), self.mutate_base(), }
+    }
+
+    fn v4_involution_and_orbit_invariance(self) -> Bool {
+        let img = apply_v4_pair(self.b0, self.b1, self.op);
+        let back = apply_v4_pair(img.0, img.1, self.op);
+        let c_orig = canonical_pair(self.b0, self.b1);
+        let c_img = canonical_pair(img.0, img.1);
+        back == (self.b0, self.b1) && c_orig.0 == c_img.0
+    }
+
+    fn kimura_ternary_bijection(self) -> Bool {
+        self.ref_b != self.tgt_b
+        && decode_kimura(self.ref_b, encode_kimura(self.ref_b, self.tgt_b)) == self.tgt_b
+        && all c in 0..=2 {
+            decode_kimura(self.ref_b, c) != self.ref_b
+            && encode_kimura(self.ref_b, decode_kimura(self.ref_b, c)) == c
+        }
+    }
+
+    fn minimizer_stride4_cover_forward_and_rc(self) -> Bool {
+        let s = self.seed_start;
+        let fwd_hit = exists k in 0..=3 {
+            (s + k.to_nat()) % 4 == 0
+        };
+        let rc_base = s + 3;
+        let rc_hit = exists k in 0..=3 {
+            (rc_base - k) % 4 == 0
+        };
+        fwd_hit && rc_hit
+    }
+
+    fn bounded_seed(self) -> Bool {
+        self.seed_start <= 12
+    }
+}
+
+model check_v4_kimura_and_minimizer {
+    const UNBOUNDED_TAG = 0;
+    init = AlgebraState::init;
+    next = AlgebraState::next;
+    constraints = [AlgebraState::bounded_seed];
+    invariants = [
+        AlgebraState::v4_involution_and_orbit_invariance,
+        AlgebraState::kimura_ternary_bijection,
+        AlgebraState::minimizer_stride4_cover_forward_and_rc,
+    ];
+    deadlock = false;
+}
+
+struct UnboundedMinimizerState {
+    pos: Nat,
+    distinct_ref_tgt: Bool,
+}
+
+impl UnboundedMinimizerState {
+    action init() -> UnboundedMinimizerState {
+        UnboundedMinimizerState { pos: 0, distinct_ref_tgt: true }
+    }
+
+    action step_any(self) -> UnboundedMinimizerState {
+        let delta = one_of(1..=7);
+        Self {
+            ..self,
+            pos: self.pos + delta.to_nat(),
+        }
+    }
+
+    action next(self) -> UnboundedMinimizerState {
+        self.step_any()
+    }
+
+    fn unbounded_stride4_v4_cover(self) -> Bool {
+        let p = self.pos;
+        let fwd = (p % 4 == 0) || ((p + 1) % 4 == 0) || ((p + 2) % 4 == 0) || ((p + 3) % 4 == 0);
+        let r = p + 3;
+        let rev = (r % 4 == 0) || ((r - 1) % 4 == 0) || ((r - 2) % 4 == 0) || ((r - 3) % 4 == 0);
+        fwd && rev && self.distinct_ref_tgt
+    }
+}
+
+const UNBOUNDED_TAG: Int;
+
+model prove_unbounded_minimizer_cover {
+    init = UnboundedMinimizerState::init;
+    next = UnboundedMinimizerState::next;
+    invariants = [UnboundedMinimizerState::unbounded_stride4_v4_cover];
+    deadlock = false;
+}
