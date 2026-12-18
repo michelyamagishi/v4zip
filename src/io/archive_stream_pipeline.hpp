@@ -1,4 +1,5 @@
 #pragma once
+#include "v4zip/archive.hpp"
 #include "v4zip/governance/resource_governance.hpp"
 #include <cstddef>
 #include <cstdint>
@@ -9,6 +10,7 @@ namespace v4zip::io {
 struct PipelineOptions {
     bool fastq = false;
     bool disk_swap = false;
+    CompressionProfile profile = CompressionProfile::MaxCompression;
     std::size_t max_output_bytes = std::size_t{1} << 30;
     std::size_t split_size_bytes = 0;
     std::size_t chunk_size_bytes = 0;

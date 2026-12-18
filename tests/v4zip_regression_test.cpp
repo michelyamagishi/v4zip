@@ -1,4 +1,5 @@
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -155,7 +156,8 @@ int main(int argc, char** argv) {
         return 1;
     }
     const std::string bin = argv[1];
-    const fs::path work = fs::temp_directory_path() / "v4zip_ctest_regression_suite";
+    const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
+    const fs::path work = fs::temp_directory_path() / ("v4zip_ctest_regression_" + std::to_string(nonce));
     fs::remove_all(work);
     fs::create_directories(work);
 
@@ -234,6 +236,59 @@ int main(int argc, char** argv) {
             "--max-output rejects oversized archive");
         require_true(!fs::exists(cap_out), "rejected --max-output leaves no file");
         require_true(run_cli(bin, {"fastq", "decompress", fq_arc.string(), fq_out.string()}) != 0, "refuses to overwrite destination");
+
+        const fs::path max_fa_arc = work / "pan_explicit_max.v4z";
+        require_true(
+            run_cli(bin, {"compress", pan_in.string(), max_fa_arc.string(), "--profile", "max-compression", "--page-size", "1M", "--non-interactive"}) == 0,
+            "explicit --profile max-compression FASTA");
+        require_true(read_bytes(max_fa_arc) == read_bytes(paged_arc), "default FASTA compress is bit-identical to --profile max-compression");
+
+        const fs::path max_fq_arc = work / "reads_explicit_max.v4zq";
+        require_true(
+            run_cli(bin, {"fastq", "compress", fq_in.string(), max_fq_arc.string(), "--profile", "max-compression"}) == 0,
+            "explicit --profile max-compression FASTQ");
+        require_true(read_bytes(max_fq_arc) == read_bytes(fq_arc), "default FASTQ compress is bit-identical to --profile max-compression");
+
+        const fs::path stream_fa_arc = work / "pan_stream_opt.v4z";
+        const fs::path stream_fa_out = work / "pan_stream_opt_out.fna";
+        require_true(
+            run_cli(bin, {"compress", pan_in.string(), stream_fa_arc.string(), "--profile", "stream-optimized", "--page-size", "1M", "--non-interactive"}) == 0,
+            "stream-optimized paged FASTA compress");
+        require_true(
+            run_cli(bin, {"decompress", stream_fa_arc.string(), stream_fa_out.string()}) == 0,
+            "stream-optimized paged FASTA auto decompress");
+        require_true(read_bytes(stream_fa_out) == pan, "stream-optimized paged FASTA byte-exact");
+
+        const fs::path stream_swap_arc = work / "pan_stream_swap.v4z";
+        const fs::path stream_swap_out = work / "pan_stream_swap_out.fna";
+        require_true(
+            run_cli(bin, {"compress", pan_in.string(), stream_swap_arc.string(), "--profile", "stream-optimized", "--page-size", "1M", "--disk-swap", "--non-interactive"}) == 0,
+            "stream-optimized disk-swap FASTA compress");
+        require_true(
+            run_cli(bin, {"decompress", stream_swap_arc.string(), stream_swap_out.string()}) == 0,
+            "stream-optimized disk-swap FASTA auto decompress");
+        require_true(read_bytes(stream_swap_out) == pan, "stream-optimized disk-swap FASTA byte-exact");
+        require_true(
+            fs::file_size(stream_swap_arc) < fs::file_size(stream_fa_arc),
+            "stream-optimized disk-swap exploits cross-page founder V4 homology");
+
+        const fs::path stream_fq_arc = work / "reads_stream_opt.v4zq";
+        const fs::path stream_fq_out = work / "reads_stream_opt_out.fastq";
+        require_true(
+            run_cli(bin, {"fastq", "compress", fq_in.string(), stream_fq_arc.string(), "--profile", "stream-optimized"}) == 0,
+            "stream-optimized FASTQ compress");
+        require_true(
+            run_cli(bin, {"fastq", "decompress", stream_fq_arc.string(), stream_fq_out.string()}) == 0,
+            "stream-optimized FASTQ auto decompress");
+        require_true(read_bytes(stream_fq_out) == fq, "stream-optimized FASTQ byte-exact");
+
+        const fs::path bad_prof_arc = work / "bad_prof.v4z";
+        require_true(
+            run_cli(bin, {"compress", fq_in.string(), bad_prof_arc.string(), "--profile", "invalid-mode"}) != 0,
+            "invalid --profile rejected");
+        require_true(
+            run_cli(bin, {"decompress", stream_fa_arc.string(), (work / "bad_dec.fa").string(), "--profile", "stream-optimized"}) != 0,
+            "--profile rejected on decompress");
     } catch (const std::exception& e) {
         fs::remove_all(work);
         std::cerr << e.what() << "\n";

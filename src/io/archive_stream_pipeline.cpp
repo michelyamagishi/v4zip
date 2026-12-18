@@ -255,9 +255,13 @@ PipelineStats ArchiveStreamPipeline::compress_file(
     BinaryFileReader reader(input_path);
     const auto host_mem = memory_port_.query_host_memory();
     const auto scanner = compute::MotifScannerFactory::create_default();
+    const std::uint64_t effective_page_size =
+        (options.profile == CompressionProfile::StreamOptimized && options.page_size_bytes == 0)
+            ? (4ull << 20)
+            : options.page_size_bytes;
     const auto budget = governance::HeterogeneousMemoryGovernor::plan(
         host_mem, scanner->memory_profile(), reader.total_size(),
-        options.memory_limit_bytes, options.page_size_bytes);
+        options.memory_limit_bytes, effective_page_size);
 
     PipelineStats stats{};
     stats.page_cap_bytes = budget.stream_window_bytes;
@@ -286,7 +290,7 @@ PipelineStats ArchiveStreamPipeline::compress_file(
             const std::uint64_t raw_sz = win.payload.size();
             Bytes frame = compress_archive_frame(
                 win.payload, options.fastq, win.fasta_continuation,
-                budget.low_memory_sequential_codec, persistent_ctx.get());
+                budget.low_memory_sequential_codec, persistent_ctx.get(), options.profile);
             Bytes().swap(win.payload);
             sink.write_frame(frame, raw_sz);
             stats.input_bytes += raw_sz;
@@ -336,7 +340,8 @@ PipelineStats ArchiveStreamPipeline::compress_file(
                 std::vector<Bytes> compressed_parts(batch.size());
                 if (batch.size() == 1) {
                     compressed_parts[0] = compress_archive_frame(
-                        batch[0].payload, options.fastq, batch[0].fasta_continuation, budget.low_memory_sequential_codec);
+                        batch[0].payload, options.fastq, batch[0].fasta_continuation,
+                        budget.low_memory_sequential_codec, nullptr, options.profile);
                     Bytes().swap(batch[0].payload);
                 } else {
                     std::vector<std::future<Bytes>> tasks;
@@ -344,7 +349,8 @@ PipelineStats ArchiveStreamPipeline::compress_file(
                     for (std::size_t j = 0; j < batch.size(); ++j) {
                         tasks.push_back(std::async(std::launch::async, [&, j] {
                             return compress_archive_frame(
-                                batch[j].payload, options.fastq, batch[j].fasta_continuation, false);
+                                batch[j].payload, options.fastq, batch[j].fasta_continuation,
+                                false, nullptr, options.profile);
                         }));
                     }
                     for (std::size_t j = 0; j < batch.size(); ++j) {
@@ -405,7 +411,8 @@ PipelineStats ArchiveStreamPipeline::compress_file(
                 total_crc.update(win.payload);
                 part_crc.update(win.payload);
                 Bytes frame = compress_archive_frame(
-                    win.payload, options.fastq, win.fasta_continuation, budget.low_memory_sequential_codec);
+                    win.payload, options.fastq, win.fasta_continuation,
+                    budget.low_memory_sequential_codec, nullptr, options.profile);
                 Bytes().swap(win.payload);
                 part_writer->write_flushed(frame, disk_governor_, raw_sz);
                 cur_part_raw += raw_sz;
@@ -433,7 +440,7 @@ PipelineStats ArchiveStreamPipeline::compress_file(
         const std::uint64_t raw_sz = win.payload.size();
         Bytes frame = compress_archive_frame(
             win.payload, options.fastq, win.fasta_continuation,
-            budget.low_memory_sequential_codec, persistent_ctx.get());
+            budget.low_memory_sequential_codec, persistent_ctx.get(), options.profile);
         Bytes().swap(win.payload);
         writer.write_flushed(frame, disk_governor_, raw_sz);
         stats.input_bytes += raw_sz;

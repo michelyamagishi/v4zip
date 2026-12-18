@@ -18,6 +18,7 @@ class PersistentHomologyContext {
     HistoricalSequenceStorePort& history_store_;
     std::shared_ptr<const compute::MotifScannerPort> scanner_;
     std::vector<GlobalFounderSet8> global_tbl16_;
+    bool frozen_founder_ = false;
 
 public:
     PersistentHomologyContext(
@@ -27,7 +28,11 @@ public:
     HistoricalSequenceStorePort& history_store() noexcept { return history_store_; }
     const HistoricalSequenceStorePort& history_store() const noexcept { return history_store_; }
 
+    void seed_and_freeze_founder(const Bytes& founder_dna);
+    bool is_frozen_founder() const noexcept { return frozen_founder_; }
+
     Bytes encode_page_ontological(const Bytes& dna, const detail::DnaConfig& config);
+    Bytes encode_page_stream_optimized(const Bytes& dna);
     void commit_page_bases(const Bytes& dna);
 
     static Bytes decode_page_ontological(

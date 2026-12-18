@@ -14,6 +14,7 @@ Select the `v4zip 3.2` command and flags below based on dataset type, file size,
 | Large FASTQ cohort (parallel encoding) | `> 256 MB` | `v4zip fastq compress in.fastq out.v4zm --chunk-size 64M` | Encodes independent 4-line-aligned `.partXXXX.v4z` files in parallel. |
 | Constrained RAM (`<= 8 GiB` SBC / VM) | Any | `v4zip compress in.fna out.v4z --page-size 16M --disk-swap` | Caps page working memory while keeping global cross-page compression ratio. |
 | Fixed-size transfer volumes (email / S3) | Any | `v4zip compress in.fna out.v4z --disk-swap --split 20M` | Emits exact `20 MiB` `.001`, `.002` volumes without losing cross-record compression. |
+| Fast low-RAM streaming and random block reads | Any | `v4zip compress in.fna out.v4z --profile stream-optimized` | Trades archival ratio for `> 300 MB/s` decode throughput and `<= 20 MB` decode Peak RSS. |
 
 ---
 
@@ -59,6 +60,16 @@ To enforce an explicit host RAM ceiling or smaller page window:
 
 ```sh
 ./build/v4zip compress reads.fna reads.v4z --disk-headroom 1G --non-interactive
+```
+
+### 2.5 Compression Profiles (`--profile`)
+
+Omitting `--profile` selects `max-compression` and produces byte-identical output to `--profile max-compression`. Select `stream-optimized` only when fast decode speed and low reader RAM outweigh maximum disk compression:
+
+```sh
+./build/v4zip compress genome.fna genome_max.v4z --profile max-compression
+./build/v4zip compress genome.fna genome_fast.v4z --profile stream-optimized
+./build/v4zip decompress genome_fast.v4z restored.fna
 ```
 
 ---

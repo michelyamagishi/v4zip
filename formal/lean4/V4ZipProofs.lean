@@ -226,4 +226,44 @@ theorem mismatchMask64_zero_iff_equal (targetWord sourceWord : BitVec 64) :
     (mismatchMask64 targetWord sourceWord == 0#64) ↔ (targetWord == sourceWord) := by
   bv_decide
 
+abbrev encodeFormat5Flags (cont pers streamOpt : Bool) : BitVec 32 :=
+  (if cont then 1#32 else 0#32) |||
+  (if pers then 2#32 else 0#32) |||
+  (if streamOpt then 4#32 else 0#32)
+
+abbrev legacyFormat5Flags (cont pers : Bool) : BitVec 32 :=
+  (if cont then 1#32 else 0#32) |||
+  (if pers then 2#32 else 0#32)
+
+theorem format5Flags_maxCompression_bit_identical (cont pers : Bool) :
+    encodeFormat5Flags cont pers false = legacyFormat5Flags cont pers := by
+  cases cont <;> cases pers <;> bv_decide
+
+theorem format5Flags_orthogonal_roundtrip (cont pers streamOpt : Bool) :
+    let f := encodeFormat5Flags cont pers streamOpt
+    ((f &&& ~~~7#32) == 0#32) ∧
+    (((f &&& 1#32) != 0#32) = cont) ∧
+    (((f &&& 2#32) != 0#32) = pers) ∧
+    (((f &&& 4#32) != 0#32) = streamOpt) := by
+  cases cont <;> cases pers <;> cases streamOpt <;> decide
+
+abbrev writeFounderLane64 (word : BitVec 64) (lane : BitVec 5) (base : BitVec 2) : BitVec 64 :=
+  let sh : BitVec 64 := (lane.zeroExtend 64) <<< 1
+  let clrMask : BitVec 64 := ~~~(3#64 <<< sh)
+  (word &&& clrMask) ||| ((base.zeroExtend 64) <<< sh)
+
+abbrev readFounderLane64 (word : BitVec 64) (lane : BitVec 5) : BitVec 2 :=
+  let sh : BitVec 64 := (lane.zeroExtend 64) <<< 1
+  (word >>> sh).truncate 2
+
+theorem decodedFounder_word_lane_roundtrip (word : BitVec 64) (lane : BitVec 5) (base : BitVec 2) :
+    readFounderLane64 (writeFounderLane64 word lane base) lane = base := by
+  bv_decide
+
+theorem decodedFounder_word_lane_non_interference
+    (word : BitVec 64) (lane1 lane2 : BitVec 5) (base : BitVec 2) :
+    lane1 != lane2 →
+    readFounderLane64 (writeFounderLane64 word lane1 base) lane2 = readFounderLane64 word lane2 := by
+  bv_decide
+
 end V4ZipProofs

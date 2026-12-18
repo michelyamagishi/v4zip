@@ -18,8 +18,7 @@ if(NOT ZSTD_INCLUDE_DIR OR NOT ZSTD_LIBRARY)
     message(FATAL_ERROR "Install the libzstd development headers and library")
 endif()
 
-set(V4ZIP_SOURCES
-    src/main.cpp
+set(V4ZIP_CORE_SOURCES
     src/dna.cpp
     src/archive.cpp
     src/archive2.cpp
@@ -50,7 +49,7 @@ if(APPLE)
     find_library(METAL_FRAMEWORK Metal)
     find_library(FOUNDATION_FRAMEWORK Foundation)
     if(METAL_FRAMEWORK AND FOUNDATION_FRAMEWORK)
-        list(APPEND V4ZIP_SOURCES src/compute/metal_motif_scanner.mm)
+        list(APPEND V4ZIP_CORE_SOURCES src/compute/metal_motif_scanner.mm)
         list(APPEND V4ZIP_EXTRA_LIBS "${METAL_FRAMEWORK}" "${FOUNDATION_FRAMEWORK}")
         list(APPEND V4ZIP_EXTRA_DEFS V4ZIP_HAS_METAL=1)
         set_source_files_properties(src/compute/metal_motif_scanner.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
@@ -68,27 +67,56 @@ if(V4ZIP_ENABLE_CUDA)
     endif()
     enable_language(CUDA)
     set(CMAKE_CUDA_STANDARD 17)
-    list(APPEND V4ZIP_SOURCES src/compute/cuda_motif_scanner.cu)
+    list(APPEND V4ZIP_CORE_SOURCES src/compute/cuda_motif_scanner.cu)
     list(APPEND V4ZIP_EXTRA_DEFS V4ZIP_HAS_CUDA=1)
 endif()
 
-add_executable(v4zip ${V4ZIP_SOURCES})
+add_library(v4zip_core STATIC ${V4ZIP_CORE_SOURCES})
+add_library(v4zip::core ALIAS v4zip_core)
+target_include_directories(v4zip_core
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        $<INSTALL_INTERFACE:include>
+    PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+        "${ZSTD_INCLUDE_DIR}"
+)
+target_link_libraries(v4zip_core PUBLIC "${ZSTD_LIBRARY}" ${V4ZIP_EXTRA_LIBS})
+target_compile_definitions(v4zip_core PRIVATE V4ZIP_VERSION="${PROJECT_VERSION}" ${V4ZIP_EXTRA_DEFS})
 
-target_include_directories(v4zip PRIVATE include src "${ZSTD_INCLUDE_DIR}")
-target_link_libraries(v4zip PRIVATE "${ZSTD_LIBRARY}" ${V4ZIP_EXTRA_LIBS})
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(v4zip_core PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -Wpedantic>)
+endif()
+
+add_executable(v4zip src/main.cpp)
+target_include_directories(v4zip PRIVATE src "${ZSTD_INCLUDE_DIR}")
+target_link_libraries(v4zip PRIVATE v4zip_core)
 target_compile_definitions(v4zip PRIVATE V4ZIP_VERSION="${PROJECT_VERSION}" ${V4ZIP_EXTRA_DEFS})
-
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    target_compile_options(v4zip PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -Wpedantic>)
+    target_compile_options(v4zip PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
-add_executable(v4zip_regression_test tests/v4zip_regression_test.cpp)
-if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    target_compile_options(v4zip_regression_test PRIVATE -Wall -Wextra -Wpedantic)
+if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
+    add_executable(v4zip_regression_test tests/v4zip_regression_test.cpp)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(v4zip_regression_test PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+
+    add_executable(v4zip_api_test tests/v4zip_api_test.cpp)
+    target_include_directories(v4zip_api_test PRIVATE src "${ZSTD_INCLUDE_DIR}")
+    target_link_libraries(v4zip_api_test PRIVATE v4zip_core)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(v4zip_api_test PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+
+    enable_testing()
+    add_test(NAME v4zip_help COMMAND v4zip --help)
+    add_test(NAME v4zip_regression COMMAND v4zip_regression_test $<TARGET_FILE:v4zip>)
+    add_test(NAME v4zip_api COMMAND v4zip_api_test)
 endif()
 
-enable_testing()
-add_test(NAME v4zip_help COMMAND v4zip --help)
-add_test(NAME v4zip_regression COMMAND v4zip_regression_test $<TARGET_FILE:v4zip>)
-
-install(TARGETS v4zip RUNTIME DESTINATION bin)
+install(TARGETS v4zip v4zip_core
+    RUNTIME DESTINATION bin
+    ARCHIVE DESTINATION lib
+)
+install(DIRECTORY include/v4zip DESTINATION include)

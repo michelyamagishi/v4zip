@@ -2,7 +2,7 @@
 
 `v4zip` is a lossless FASTA and FASTQ compressor built on Klein four-group ($V_4$) DNA symmetry, biological sequence and instrument ontology, GPU acceleration, and bounded-memory streaming. It restores every file byte for byte, including headers, letter case, ambiguity codes, line endings, and FASTQ quality scores.
 
-> **New in `v3.2` (Format 5):** Approximate $V_4$ homology across SNPs, cross-stream DNA-to-Phred quality coding, FASTQ/FASTA header schemas, heterogeneous GPU compute (`Metal`, `CUDA`, `Vulkan`, `CPU`), tiered memory paging (`1 TB+`), `--disk-swap` persistent homology, low-disk pause/cleanup prompts, and machine-checked **SPOCK + Lean 4** formal proofs. Start with **[What Is Ontology in `v4zip`?](docs/ontology-overview.md)**, **[Formal Verification (`SPOCK` & `Lean 4`)](docs/formal-verification.md)**, or **[Ontological Sequence Modeling and GPU Architecture](docs/ontological-gpu-architecture.md)**.
+> **New in `v3.2` (Format 5):** User-selectable `--profile <max-compression|stream-optimized>` (`max-compression` default), reusable 2-bit `DecodedFounderStore` for `1-hop` delta caching, approximate $V_4$ homology across SNPs, cross-stream DNA-to-Phred quality coding, FASTQ/FASTA header schemas, heterogeneous GPU compute (`Metal`, `CUDA`, `Vulkan`, `CPU`), tiered memory paging (`1 TB+`), `--disk-swap` persistent homology, low-disk prompts, and machine-checked **SPOCK + Lean 4** formal proofs. Start with **[What Is Ontology in `v4zip`?](docs/ontology-overview.md)**, **[Formal Verification (`SPOCK` & `Lean 4`)](docs/formal-verification.md)**, or **[Ontological Sequence Modeling and GPU Architecture](docs/ontological-gpu-architecture.md)**.
 
 ## Quick Start
 
@@ -22,6 +22,15 @@ printf '@read1\nAcGT\n+read1\n!I~#\n' > example.fastq
 ./build/v4zip fastq compress example.fastq example.v4zq
 ./build/v4zip fastq decompress example.v4zq restored.fastq
 cmp example.fastq restored.fastq
+```
+
+### Compression Profiles (`max-compression` vs. `stream-optimized`)
+
+`v4zip compress` defaults to `--profile max-compression` for maximum source compression ratio (`OntologicalDnaCodec` + `OntologicalPredictorV5`). Pass `--profile stream-optimized` when downstream streaming or random block readers require fast (`> 300 MB/s`), low-memory (`<= 20 MB` RSS) decompression. `v4zip decompress` detects the active profile automatically from the Format 5 frame header:
+
+```sh
+./build/v4zip compress genome.fa genome_stream.v4z --profile stream-optimized
+./build/v4zip decompress genome_stream.v4z restored_genome.fa
 ```
 
 ### Large Files, Memory Paging, and `--disk-swap`
@@ -74,7 +83,7 @@ cmake --build build --parallel 2
 ./build/v4zip --version
 ```
 
-To install the binary under `./install/bin/v4zip`, run `cmake --install build --prefix "$PWD/install"`.
+To install the CLI binary, static library (`libv4zip_core.a`), and C++17 headers (`include/v4zip/`) under `./install`, run `cmake --install build --prefix "$PWD/install"`. See **[Embedding `v4zip` as a Library](docs/library-integration.md)** for CMake (`v4zip::core`), C, and Rust FFI (`v4stream` / `v4agent`) integration.
 
 ## Benchmark Summary
 
@@ -114,6 +123,7 @@ A DNA word, its reverse, its complement, and its reverse complement form a four-
 ## Documentation
 
 - [Release Notes (`v3.2.0`)](docs/release-notes-v3.2.0.md) — Summary of Format 5 features, CLI flags, formal verification, and compatibility.
+- [Embedding `v4zip` as a Library (`C++17`, `C`, and `Rust` FFI)](docs/library-integration.md) — `v4zip::core` static library, `CompressionProfile`, `FounderEncodingSession`, `DecodedFounderStore`, and FFI bindings for projects such as `v4stream` and `v4agent`.
 - [Ontology in `v4zip`: Overview, Application, and Benefits](docs/ontology-overview.md) — Plain-language introduction to ontology, how `v3.2` models biological and instrument rules, and gains vs. `v2.1`–`v3.1`.
 - [Formal Verification (`SPOCK` and `Lean 4`)](docs/formal-verification.md) — Machine-checked protocol specifications (`spec/*.spock`) and Lean 4 bitvector/algebraic proofs (`formal/lean4/`).
 - [Ontological Sequence Modeling and GPU Architecture](docs/ontological-gpu-architecture.md) — Format 5 bounded contexts, ontology codecs, GPU adapters, memory paging, and `--disk-swap`.

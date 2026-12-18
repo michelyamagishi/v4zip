@@ -1,4 +1,5 @@
 #pragma once
+#include "v4zip/archive.hpp"
 #include "v4zip/dna.hpp"
 #include "v4zip/ontology/historical_sequence_port.hpp"
 
@@ -13,6 +14,8 @@ struct DnaConfig {
     bool low_memory_mode = false;
     ontology::PersistentHomologyContext* persistent_homology = nullptr;
     ontology::HistoricalSequenceStorePort* history_store = nullptr;
+    const ontology::HistoricalSequenceStorePort* read_only_history_store = nullptr;
+    CompressionProfile profile = CompressionProfile::MaxCompression;
 };
 Bytes encode_dna(const Bytes&, const DnaConfig&);
 Bytes decode_dna(const Bytes&, std::size_t, const DnaConfig&);

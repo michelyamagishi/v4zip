@@ -20,15 +20,33 @@ constexpr std::size_t kDefaultDecompressLimit = std::size_t{1} << 30;
 void print_help() {
     std::cout
         << "v4zip " V4ZIP_VERSION " - exact FASTA/FASTQ compression\n"
-        << "Usage: v4zip [fastq] compress INPUT OUTPUT [--split SIZE | --chunk-size SIZE]\n"
-        << "             [--page-size SIZE] [--memory-limit SIZE] [--disk-swap]\n"
-        << "             [--disk-headroom SIZE] [--non-interactive] [--verbose]\n"
+        << "Usage: v4zip [fastq] compress INPUT OUTPUT [--profile max-compression|stream-optimized]\n"
+        << "             [--split SIZE | --chunk-size SIZE] [--page-size SIZE]\n"
+        << "             [--memory-limit SIZE] [--disk-swap] [--disk-headroom SIZE]\n"
+        << "             [--non-interactive] [--verbose]\n"
         << "       v4zip [fastq] decompress INPUT OUTPUT [--max-output SIZE]\n"
         << "             [--disk-headroom SIZE] [--non-interactive] [--verbose]\n"
         << "       v4zip --help | --version\n"
+        << "Profiles: max-compression (default, maximum ratio) or stream-optimized (fast low-RAM decode).\n"
         << "Default decompression limit: 1073741824 bytes (1 GiB; override with --max-output, e.g. 2T).\n"
         << "Memory & disk space are automatically governed across Unified Memory and discrete VRAM.\n"
         << "Existing outputs are never overwritten. Legacy archives require the old tool.\n";
+}
+
+v4zip::CompressionProfile parse_compression_profile(const std::string& text) {
+    if (text == "max-compression") {
+        return v4zip::CompressionProfile::MaxCompression;
+    }
+    if (text == "stream-optimized") {
+        return v4zip::CompressionProfile::StreamOptimized;
+    }
+    throw std::runtime_error("invalid --profile value (expected max-compression or stream-optimized)");
+}
+
+const char* profile_label(v4zip::CompressionProfile profile) noexcept {
+    return (profile == v4zip::CompressionProfile::StreamOptimized)
+        ? "stream-optimized"
+        : "max-compression";
 }
 
 std::size_t parse_nonnegative_size(const std::string& text, const char* flag) {
@@ -79,6 +97,7 @@ int main(int argc, char** argv) {
         bool mem_limit_set = false;
         bool page_size_set = false;
         bool headroom_set = false;
+        bool profile_set = false;
 
         v4zip::io::PipelineOptions options{};
         options.max_output_bytes = kDefaultDecompressLimit;
@@ -110,6 +129,12 @@ int main(int argc, char** argv) {
             } else if (parse_flags && value == "--non-interactive") {
                 if (non_interactive) throw std::runtime_error("duplicate --non-interactive");
                 non_interactive = true;
+            } else if (parse_flags && value == "--profile") {
+                if (profile_set || command != "compress" || ++arg == argc) {
+                    throw std::runtime_error("invalid --profile usage");
+                }
+                options.profile = parse_compression_profile(argv[arg]);
+                profile_set = true;
             } else if (parse_flags && value == "--max-output") {
                 if (limit_set || command != "decompress" || ++arg == argc) {
                     throw std::runtime_error("invalid --max-output usage");
@@ -182,6 +207,9 @@ int main(int argc, char** argv) {
             std::cerr << stats.input_bytes << " input bytes -> " << stats.output_bytes
                       << " output bytes (" << stats.frames_processed << " page"
                       << (stats.frames_processed == 1 ? "" : "s");
+            if (command == "compress") {
+                std::cerr << ", profile=" << profile_label(options.profile);
+            }
             if (stats.page_cap_bytes > 0) {
                 std::cerr << ", page_cap=" << v4zip::governance::format_human_bytes(stats.page_cap_bytes);
             }

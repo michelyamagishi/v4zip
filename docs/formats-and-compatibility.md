@@ -10,7 +10,7 @@
 | 2 | `v4zip 2.1.0` | Yes | `PredictorV2`. |
 | 3 | `v4zip 3.0.0` | Yes | `PredictorV3Legacy` (34 experts) and `RepeatDnaCodec` (`v3` header). |
 | 4 | `v4zip 3.1.0` | Yes | `PredictorV3` (37 experts) and `RepeatDnaCodec` (4-way CRISPR/palindrome index). |
-| 5 | `v4zip 3.2.0` | Yes | `OntologicalDnaCodec`, `OntologicalPredictorV5` (40 experts), cross-stream `ActiveQualityCodec`, `HeaderOntologyCodec`, `ColumnarStructureCodec`, paged multi-frame streaming (`flags` bit 0), and `--disk-swap` persistent homology (`flags` bit 1). |
+| 5 | `v4zip 3.2.0` | Yes | `OntologicalDnaCodec` (`tag 5`), `StreamOptimizedDnaCodec` (`tag 6`, `128 KiB` seekable sub-blocks), `OntologicalPredictorV5` (40 experts), `ActiveQualityCodec`, `HeaderOntologyCodec`, `ColumnarStructureCodec`, paged multi-frame streaming (`flags` bit 0), `--disk-swap` / `1-hop` founder history (`flags` bit 1), and user-selectable compression profiles (`flags` bit 2). |
 
 > Archives from the original `v4zip 1.x` tool use a legacy header and require that original executable.
 
@@ -19,7 +19,8 @@
 Format 5 uses the 32-bit `flags` field at byte offset `44` of each `304`-byte frame header:
 
 - `0x01` (`fasta_continuation`): Marks a frame that continues a FASTA sequence across a page boundary without a leading `>` header.
-- `0x02` (`disk_swap_history`): Marks a frame whose homology distances reference earlier frames through the 2-bit disk swap store. `v4zip decompress` detects this flag automatically and requires no extra CLI flag.
+- `0x02` (`disk_swap_history`): Marks a frame whose homology distances reference earlier frames through a `HistoricalSequenceStorePort` (`DiskBacked2BitSequenceAdapter` or reusable `DecodedFounderStore`). `v4zip decompress` detects this flag automatically.
+- `0x04` (`stream_optimized`): Marks a frame encoded with `CompressionProfile::StreamOptimized` (`--profile stream-optimized`). Bit `0x04` equals `0` for `CompressionProfile::MaxCompression` (default), keeping default Format 5 headers and payloads bit-identical. `v4zip decompress` and `inspect_archive_frame_header` dispatch on bit `0x04` automatically without user flags.
 
 ## Backward Compatibility
 

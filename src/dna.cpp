@@ -10,6 +10,7 @@
 #include "ontology/ontological_dna_codec.hpp"
 #include "ontology/ontological_predictor_v5.hpp"
 #include "ontology/persistent_homology_session.hpp"
+#include "stream/stream_optimized_dna_codec.hpp"
 #include <future>
 
 namespace v4zip::detail {
@@ -74,6 +75,15 @@ Bytes encode_dna(const Bytes& bases, const DnaConfig& config) {
     }
 
     if (!bases.empty() && config.format_version == 5) {
+        if (config.profile == CompressionProfile::StreamOptimized) {
+            if (config.persistent_homology != nullptr) {
+                Bytes out = config.persistent_homology->encode_page_stream_optimized(bases);
+                config.persistent_homology->commit_page_bases(bases);
+                return out;
+            }
+            return stream::StreamOptimizedDnaCodec::encode(bases);
+        }
+
         const auto prof = analyze_genome(bases, config);
         if (config.persistent_homology) {
             Bytes ont_out{kOntologicalStrategyTag};
@@ -151,10 +161,22 @@ Bytes decode_dna(const Bytes& encoded, std::size_t count, const DnaConfig& confi
     if (count && (config.format_version >= 3 && config.format_version <= 5)) {
         if (encoded.empty()) fail("missing DNA strategy header");
         const std::uint8_t tag = encoded[0];
+        const ontology::HistoricalSequenceStorePort* active_history =
+            config.read_only_history_store ? config.read_only_history_store : config.history_store;
+
+        if (config.format_version == 5 && tag == stream::kStreamOptimizedStrategyTag) {
+            auto out = stream::StreamOptimizedDnaCodec::decode_slice(
+                encoded.data() + 1, encoded.size() - 1u, count, 0u, count, active_history);
+            if (config.history_store && !out.empty()) {
+                config.history_store->append_bases(out.data(), out.size());
+            }
+            return out;
+        }
+
         const Bytes payload(encoded.begin() + 1, encoded.end());
         if (config.format_version == 5 && tag == kOntologicalStrategyTag) {
             auto out = ontology::PersistentHomologyContext::decode_page_ontological(
-                payload, count, config.history_store);
+                payload, count, active_history);
             if (config.history_store && !out.empty()) {
                 config.history_store->append_bases(out.data(), out.size());
             }

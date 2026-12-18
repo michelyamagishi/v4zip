@@ -4,6 +4,7 @@
 #include "detail/range.hpp"
 #include "ontology/global_sequence_view.hpp"
 #include "ontology/snp_residual_coder.hpp"
+#include "stream/stream_optimized_dna_codec.hpp"
 #include "v4zip/ontology/sequence_ontology.hpp"
 #include "v4zip/v4.hpp"
 #include <algorithm>
@@ -20,11 +21,27 @@ PersistentHomologyContext::PersistentHomologyContext(
     : history_store_(history_store),
       scanner_(std::move(scanner)),
       global_tbl16_(kGlobalTable16Size) {}
-
 void PersistentHomologyContext::commit_page_bases(const Bytes& dna) {
-    if (!dna.empty()) {
-        history_store_.append_bases(dna.data(), dna.size());
+    if (!frozen_founder_ && !dna.empty()) history_store_.append_bases(dna.data(), dna.size());
+}
+void PersistentHomologyContext::seed_and_freeze_founder(const Bytes& founder_dna) {
+    constexpr unsigned K16 = MdlAdmissionPolicy::kMotifLength;
+    const std::uint64_t page_offset = history_store_.total_bases();
+    if (!founder_dna.empty()) history_store_.append_bases(founder_dna.data(), founder_dna.size());
+    if (founder_dna.size() >= K16) {
+        const std::uint64_t mask16 = word_mask(K16);
+        std::uint64_t w16 = 0ull;
+        for (std::size_t j = 0; j < founder_dna.size(); ++j) {
+            w16 = ((w16 << 2u) | (founder_dna[j] & 3u)) & mask16;
+            if (j + 1u >= K16 && (((j + 1u) & 3u) == 0u || j + 1u == K16)) {
+                const auto c16 = canonical_word(w16, K16);
+                const std::uint32_t mixed = bijective_mix32(static_cast<std::uint32_t>(c16.word));
+                global_tbl16_[mixed & (kGlobalTable16Size - 1u)].push(
+                    mixed >> kGlobalSetBits, ((page_offset + j + 1ull) << 2u) | c16.transform);
+            }
+        }
     }
+    frozen_founder_ = true;
 }
 
 Bytes PersistentHomologyContext::encode_page_ontological(
@@ -116,7 +133,7 @@ Bytes PersistentHomologyContext::encode_page_ontological(
     };
 
     auto index_position = [&](std::size_t pos_idx, std::uint64_t word16_val, std::uint64_t word12_val, bool index_global) {
-        if (index_global && pos_idx + 1u >= K16) {
+        if (!frozen_founder_ && index_global && pos_idx + 1u >= K16) {
             const auto c16 = canonical_word(word16_val, K16);
             const std::uint32_t mixed = bijective_mix32(static_cast<std::uint32_t>(c16.word));
             auto& g16 = global_tbl16_[mixed & (kGlobalTable16Size - 1u)];
@@ -486,4 +503,45 @@ Bytes PersistentHomologyContext::encode_page_ontological(
     return out;
 }
 
+Bytes PersistentHomologyContext::encode_page_stream_optimized(const Bytes& dna) {
+    constexpr unsigned K16 = MdlAdmissionPolicy::kMotifLength;
+    const std::uint64_t page_offset = history_store_.total_bases();
+    stream::FounderAnchorLookupFn lookup;
+    if (page_offset >= K16) {
+        lookup = [this, page_offset](
+                     std::uint32_t canonical_w16,
+                     std::array<stream::FounderAnchorQueryHit, 4>& out_hits) -> std::size_t {
+            const std::uint32_t mixed = bijective_mix32(canonical_w16);
+            const std::uint32_t want_tag11 = mixed >> kGlobalSetBits;
+            const auto& g16 = global_tbl16_[mixed & (kGlobalTable16Size - 1u)];
+            constexpr std::uint64_t mask53 = (std::uint64_t{1} << 53u) - 1ull;
+            std::size_t count = 0u;
+            for (auto slot : g16.slots) {
+                if (slot == 0ull || static_cast<std::uint32_t>(slot >> 53u) != want_tag11) continue;
+                const std::uint64_t pk = slot & mask53;
+                const std::uint64_t end_g = pk >> 2u;
+                if (end_g < K16 || end_g > page_offset) continue;
+                out_hits[count++] = {end_g, static_cast<unsigned>(pk & 3ull)};
+                if (count == out_hits.size()) break;
+            }
+            return count;
+        };
+    }
+    Bytes out = stream::StreamOptimizedDnaCodec::encode(
+        dna, page_offset >= K16 ? &history_store_ : nullptr, page_offset >= K16 ? &lookup : nullptr);
+    if (!frozen_founder_ && dna.size() >= K16) {
+        const std::uint64_t mask16 = word_mask(K16);
+        std::uint64_t w16 = 0ull;
+        for (std::size_t j = 0; j < dna.size(); ++j) {
+            w16 = ((w16 << 2u) | (dna[j] & 3u)) & mask16;
+            if (j + 1u >= K16 && (((j + 1u) & 3u) == 0u || j + 1u == K16)) {
+                const auto c16 = canonical_word(w16, K16);
+                const std::uint32_t mixed = bijective_mix32(static_cast<std::uint32_t>(c16.word));
+                global_tbl16_[mixed & (kGlobalTable16Size - 1u)].push(
+                    mixed >> kGlobalSetBits, ((page_offset + j + 1ull) << 2u) | c16.transform);
+            }
+        }
+    }
+    return out;
+}
 }

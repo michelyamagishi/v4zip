@@ -25,9 +25,13 @@
    - **Persistent Cross-Page Homology (`--disk-swap`)**: Spills completed pages to a `2`-bit temporary disk file (`pread` + fixed `32 MiB` 4-way LRU cache) and maintains [`GlobalFounderSet8`](../src/ontology/global_sequence_view.hpp) (`128 MiB` fixed RAM, `16,777,216` exact bijective 16-mer anchors). Decompression detects `flags` bit `1` automatically.
    - **Interactive Disk-Space Governor (`DiskSpaceGovernor`)**: Checks free volume space before every write and on `ENOSPC`, prompting on `/dev/tty` to `[P]ause`, `[C]ontinue`, or `[A]bort` with automatic temporary-file rollback (`--disk-headroom`, `--non-interactive`).
 
-4. **Formal Verification (`SPOCK` and `Lean 4`)**:
-   - **SPOCK `0.18.0` ([`spec/`](../spec/))**: `7/7` protocol models and `157/157` unbounded Z3 SMT inductive obligations proved (`V4`/Kimura algebra, `--disk-swap` LRU cache coherence across `1,037,536` states, and `DiskSpaceGovernor` atomic rollback).
-   - **Lean `4.37.0` ([`formal/lean4/`](../formal/lean4/))**: `27` kernel-verified `BitVec` theorems (`0` `sorry`) proving $V_4$ 16-mer orbit invariance, Kimura ternary bijection, zero false positives in `GlobalFounderSet8` across all $4^{16}$ 16-mers, and `64`-bit SWAR `reverse_32_dibits` correctness.
+4. **User-Selectable Compression Profiles and Reusable `1-Hop` Founder Cache**:
+   - **Profiles (`--profile <max-compression|stream-optimized>`)**: Defaults to `max-compression` (`CompressionProfile::MaxCompression`) with zero ratio loss and byte-identical Format 5 output. Passing `--profile stream-optimized` (`CompressionProfile::StreamOptimized`, `flags` bit `2`, DNA strategy tag `6`) encodes independent `128 KiB` seekable 2-bit/$V_4$ sub-blocks for `> 300 MB/s` decode throughput within `<= 20 MB` Peak RSS.
+   - **Reusable C++ `1-Hop` APIs & Static Library ([`archive.hpp`](../include/v4zip/archive.hpp), `v4zip::core`)**: Exposes `FounderEncodingSession`, `DecodedFounderStore` (`0.25` B/base), `build_decoded_founder_store`, and `decompress_archive_frame_with_founder` for lock-free concurrent `1-hop` delta frame reads (`10.9x` faster warm `1 MiB` delta reads in `MaxCompression`), plus an installable `libv4zip_core.a` CMake target (`v4zip::core`). Guide: [Embedding `v4zip` as a Library](library-integration.md).
+
+5. **Formal Verification (`SPOCK` and `Lean 4`)**:
+   - **SPOCK `0.18.0` ([`spec/`](../spec/))**: `10/10` protocol models and `169/169` unbounded Z3 SMT inductive obligations proved (`0` warnings), covering $V_4$/Kimura algebra, `--disk-swap` LRU cache coherence, `DiskSpaceGovernor` rollback, Format 5 profile flags, and immutable `DecodedFounderStore` reuse.
+   - **Lean `4.37.0` ([`formal/lean4/`](../formal/lean4/))**: `31` kernel-verified `BitVec` theorems (`0` `sorry`) proving $V_4$ 16-mer orbit invariance, Kimura ternary bijection, zero false positives in `GlobalFounderSet8`, `64`-bit SWAR `reverse_32_dibits`, Format 5 flag orthogonality, and `DecodedFounderStore` 64-bit lane non-interference.
    - Guide: [Formal Verification](formal-verification.md).
 
 ---
@@ -51,6 +55,7 @@ Sizes use decimal megabytes (`1 MB = 1,000,000 bytes`). Full results across `App
 
 | Flag | Default | Description |
 |---|---|---|
+| `--profile NAME` | `max-compression` | Selects `max-compression` (maximum ratio) or `stream-optimized` (`> 300 MB/s`, `<= 20 MB` RSS decode; auto-detected on `decompress`). |
 | `--disk-swap` | Off | Retains cross-page `2`-bit DNA homology on disk across paged streams (`compress`; auto-detected on `decompress`). |
 | `--page-size SIZE` | Auto (`16M` / `64M` / `256M`) | Sets maximum uncompressed streaming page size (`>= 1M`). |
 | `--memory-limit SIZE` | Auto (`RAM` + `VRAM`) | Caps host RAM budget (`>= 656M`). |

@@ -1,7 +1,9 @@
 #include "v4zip/archive.hpp"
+#include "compute/motif_scanner_factory.hpp"
 #include "detail/bytes.hpp"
 #include "detail/dna_config.hpp"
 #include "io/disk_sequence_swap_store.hpp"
+#include "ontology/persistent_homology_session.hpp"
 #include <filesystem>
 
 #include <algorithm>
@@ -13,6 +15,13 @@
 #include <zstd.h>
 
 namespace v4zip {
+Bytes decompress_archive_frame_internal(
+    const Bytes& archive,
+    std::size_t max_output,
+    ontology::HistoricalSequenceStorePort* history_store,
+    const ontology::HistoricalSequenceStorePort* read_only_history,
+    bool dna_only);
+
 namespace {
 using namespace detail;
 constexpr std::size_t header_size = 96;
@@ -40,7 +49,7 @@ void check_layout(const Bytes& layout, std::size_t original, std::size_t dna, st
 }
 }
 
-Bytes decode_archive_v1(const Bytes& archive, std::size_t max_output) {
+Bytes decode_archive_v1(const Bytes& archive, std::size_t max_output, bool dna_only) {
     if (archive.size() < header_size || !std::equal(magic.begin(), magic.end(), archive.begin()))
         fail("not a new V4ZIP archive (legacy archives require the original tool)");
     if (get(archive, 8, 4) != 1 || get(archive, 12, 4) > 1 || get(archive, 92, 4)) fail("unsupported archive version or flags");
@@ -66,10 +75,16 @@ Bytes decode_archive_v1(const Bytes& archive, std::size_t max_output) {
         if (get(archive, 76 + 4 * i, 4) != crc32(archive.data() + offsets[i], sizes[i])) fail("archive stream checksum mismatch");
     const auto layout = unpack(archive.data() + offsets[1], sizes[1], static_cast<std::size_t>(layout64));
     check_layout(layout, original, static_cast<std::size_t>(dna64), static_cast<std::size_t>(quality64), get(archive, 12, 4) != 0);
-    const auto qualities = unpack(archive.data() + offsets[2], sizes[2], static_cast<std::size_t>(quality64));
     const Bytes encoded_dna(archive.begin() + offsets[0], archive.begin() + offsets[0] + sizes[0]);
-    const auto dna = detail::decode_dna(encoded_dna, static_cast<std::size_t>(dna64), detail::DnaConfig{1, {}, false});
+    auto dna = detail::decode_dna(encoded_dna, static_cast<std::size_t>(dna64), detail::DnaConfig{1, {}, false});
     if (dna.size() != dna64) fail("decoded DNA count differs");
+    if (dna_only) {
+        for (auto b : dna) {
+            if (b > 3) fail("invalid decoded DNA symbol");
+        }
+        return dna;
+    }
+    const auto qualities = unpack(archive.data() + offsets[2], sizes[2], static_cast<std::size_t>(quality64));
     Bytes result;
     result.reserve(original);
     std::size_t cursor = 0, base = 0, quality = 0;
@@ -127,14 +142,14 @@ ArchiveFrameHeaderInfo inspect_archive_frame_header(
             if (sz > std::numeric_limits<std::uint64_t>::max() - total) fail("archive size overflow");
             total += sz;
         }
-        return {1u, get_raw_le(data, 12, 4) != 0, false, false, get_raw_le(data, 16, 8), total};
+        return {1u, get_raw_le(data, 12, 4) != 0, false, false, get_raw_le(data, 16, 8), total, CompressionProfile::MaxCompression};
     }
     if (version < 2 || version > 5) fail("unsupported archive version or flags");
     if (available_bytes < kV2HeaderSize) fail("truncated archive header");
     const auto fq_raw = get_raw_le(data, 12, 4);
     const auto flags = get_raw_le(data, 44, 4);
     const bool valid_flags = (flags == 0) ||
-        (version >= 5 && (flags & ~3ull) == 0 && (fq_raw == 0 || (flags & 1ull) == 0));
+        (version >= 5 && (flags & ~7ull) == 0 && (fq_raw == 0 || (flags & 1ull) == 0));
     if (fq_raw > 1 || get_raw_le(data, 36, 4) != kV2StreamCount || !valid_flags)
         fail("unsupported archive version or flags");
     if (get_raw_le(data, 40, 4) != v2_header_crc_raw(data)) fail("archive header checksum mismatch");
@@ -144,7 +159,87 @@ ArchiveFrameHeaderInfo inspect_archive_frame_header(
         if (enc > std::numeric_limits<std::uint64_t>::max() - total) fail("archive size overflow");
         total += enc;
     }
-    return {version, fq_raw != 0, (flags & 1ull) != 0, (flags & 2ull) != 0, get_raw_le(data, 16, 8), total};
+    const auto prof = ((flags & 4ull) != 0)
+        ? CompressionProfile::StreamOptimized
+        : CompressionProfile::MaxCompression;
+    return {version, fq_raw != 0, (flags & 1ull) != 0, (flags & 2ull) != 0, get_raw_le(data, 16, 8), total, prof};
+}
+
+Bytes compress_archive(const Bytes& input, bool fastq, CompressionProfile profile) {
+    return compress_archive_frame(input, fastq, false, false, nullptr, profile);
+}
+
+struct FounderEncodingSession::Impl {
+    CompressionProfile profile = CompressionProfile::MaxCompression;
+    Bytes founder_frame;
+    DecodedFounderStore store;
+    std::unique_ptr<ontology::PersistentHomologyContext> homology;
+};
+
+FounderEncodingSession::FounderEncodingSession(
+    const Bytes& founder_input,
+    bool fastq,
+    bool fasta_continuation,
+    CompressionProfile profile)
+    : impl_(std::make_unique<Impl>()) {
+    impl_->profile = profile;
+    impl_->founder_frame = compress_archive_frame(
+        founder_input, fastq, fasta_continuation, false, nullptr, profile);
+    const Bytes dna = extract_archive_frame_dna(
+        impl_->founder_frame, std::max<std::size_t>(founder_input.size(), 1u));
+    impl_->store.reserve_bases(dna.size());
+    impl_->homology = std::make_unique<ontology::PersistentHomologyContext>(
+        impl_->store, compute::MotifScannerFactory::create_default());
+    impl_->homology->seed_and_freeze_founder(dna);
+    impl_->store.freeze();
+}
+
+FounderEncodingSession::~FounderEncodingSession() = default;
+FounderEncodingSession::FounderEncodingSession(FounderEncodingSession&&) noexcept = default;
+FounderEncodingSession& FounderEncodingSession::operator=(FounderEncodingSession&&) noexcept = default;
+
+const Bytes& FounderEncodingSession::founder_frame() const noexcept {
+    return impl_->founder_frame;
+}
+
+const DecodedFounderStore& FounderEncodingSession::founder_store() const noexcept {
+    return impl_->store;
+}
+
+CompressionProfile FounderEncodingSession::profile() const noexcept {
+    return impl_->profile;
+}
+
+Bytes FounderEncodingSession::compress_delta_frame(
+    const Bytes& delta_input,
+    bool fastq,
+    bool fasta_continuation,
+    bool low_memory_mode) const {
+    return compress_archive_frame(
+        delta_input, fastq, fasta_continuation, low_memory_mode, impl_->homology.get(), impl_->profile);
+}
+
+Bytes extract_archive_frame_dna(const Bytes& frame, std::size_t max_output) {
+    return decompress_archive_frame_internal(frame, max_output, nullptr, nullptr, true);
+}
+
+DecodedFounderStore build_decoded_founder_store(const Bytes& founder_frame, std::size_t max_output) {
+    const Bytes dna = extract_archive_frame_dna(founder_frame, max_output);
+    return DecodedFounderStore(dna.data(), dna.size(), true);
+}
+
+Bytes decompress_archive_frame(
+    const Bytes& frame,
+    std::size_t max_output,
+    ontology::HistoricalSequenceStorePort* history_store) {
+    return decompress_archive_frame_internal(frame, max_output, history_store, nullptr, false);
+}
+
+Bytes decompress_archive_frame_with_founder(
+    const Bytes& frame,
+    std::size_t max_output,
+    const DecodedFounderStore& founder_store) {
+    return decompress_archive_frame_internal(frame, max_output, nullptr, &founder_store, false);
 }
 
 Bytes decompress_archive(const Bytes& archive, std::size_t max_output) {

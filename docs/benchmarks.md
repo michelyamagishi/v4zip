@@ -82,7 +82,31 @@ For identical page boundaries, `Apple M5` and `Raspberry Pi 4` produce byte-iden
 
 ---
 
-## 5. Historical Baselines (`v2.1` to `v3.1`)
+## 5. Compression Profiles and `1-Hop` Founder Cache (`Apple M5`)
+
+`MaxCompression` (default) optimizes archival compression ratio. `StreamOptimized` (`--profile stream-optimized`) packs DNA in independent `128 KiB` (`131,072`-base) seekable sub-blocks without `PredictorV3` on the decode path. Omitting `--profile` emits byte-identical output (`0` B difference) to `--profile max-compression`.
+
+### 5.1 Full `16.00 MB` Stream Comparison
+
+| InputType | Profile | Archive (MB) | Ratio | EncodeSpeed (MB/s) | DecodeSpeed (MB/s) | CliDecodePeakRss (MB) |
+|---|---|---:|---:|---:|---:|---:|
+| FASTA (`16.00 MB`) | `max-compression` (default) | 0.46 | `34.69x` | 5.1 | 43.4 | 572.10 |
+| FASTA (`16.00 MB`) | `stream-optimized` | 3.64 | `4.40x` | 71.1 | 342.6 | 17.40 |
+| FASTQ (`16.00 MB`) | `max-compression` (default) | 2.13 | `7.50x` | 3.6 | 7.8 | 584.32 |
+| FASTQ (`16.00 MB`) | `stream-optimized` | 3.61 | `4.44x` | 75.5 | 302.4 | 18.78 |
+
+### 5.2 `1 MiB` Random Block-Read Latency with Reusable `DecodedFounderStore`
+
+`DecodedFounderStore` caches a decoded founder frame in `2`-bit packed words (`0.25` B/base; `258.8 KB` for `1 MiB` FASTA) for lock-free reuse across `1-hop` delta frames.
+
+| Profile | FounderSize (KB) | DeltaSize (KB) | FounderRead (ms) | Cold1HopRead (ms) | WarmCached1HopRead (ms) | WarmDecodeSpeed (MB/s) |
+|---|---:|---:|---:|---:|---:|---:|
+| `max-compression` | 86.27 | 37.44 | 252.68 | 274.64 | 25.19 | 41.6 |
+| `stream-optimized` | 237.62 | 154.35 | 3.12 | 4.28 | 3.45 | 304.1 |
+
+---
+
+## 6. Historical Baselines (`v2.1` to `v3.1`)
 
 Measurements below were recorded on an Intel Core i7-10700 (Linux x86-64, GCC 15.2.0, `libzstd 1.5.7`) during earlier releases. FASTA values are bits per ACGT base.
 
