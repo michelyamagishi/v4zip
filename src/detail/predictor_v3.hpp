@@ -1,11 +1,14 @@
 #pragma once
+#include "bit_ops.hpp"
 #include "genome_profiler.hpp"
 #include "hash.hpp"
 #include "range.hpp"
+#include "reciprocal_lut.hpp"
 #include "weights.hpp"
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 namespace v4zip::detail {
@@ -21,8 +24,7 @@ struct CompactCounter {
     }
     void predict(Distribution& out, unsigned smooth) const {
         const std::uint64_t t = std::uint64_t(c[0]) + c[1] + c[2] + c[3];
-        const std::uint64_t den = t * smooth + 4;
-        const std::uint64_t rec = (UINT64_C(1) << 48) / den;
+        const std::uint64_t rec = ReciprocalLut::instance().get(t, smooth);
         for (unsigned b = 0; b < 4; ++b)
             out[b] = static_cast<std::uint32_t>(((std::uint64_t(c[b]) * smooth + 1) * rec) >> 32);
     }
@@ -125,9 +127,7 @@ class MatchModelV3 {
     unsigned active_n_ = 0;
 
     static unsigned pop(std::uint32_t w) {
-        unsigned n = 0;
-        while (w) { w &= w - 1; ++n; }
-        return n;
+        return popcount32(w);
     }
 
 public:
@@ -138,6 +138,10 @@ public:
         slots_[3].resize(std::size_t{1} << 22);
     }
     void reset() { active_n_ = 0; }
+    void clear_page_positions() {
+        active_n_ = 0;
+        for (auto& vec : slots_) std::fill(vec.begin(), vec.end(), Slot{});
+    }
 
     Distribution predict(const Bytes& hist, std::size_t pos, std::uint64_t ctx, std::size_t since_reset, unsigned& out_len, unsigned k0 = 11u) {
         const std::array<unsigned, 4> ks{k0, 13u, 16u, 24u};
@@ -254,7 +258,6 @@ public:
 };
 
 class PredictorV3 {
-    // Experts (37 4-way): dense 0..9, orbits 10..24, codon 25..28, sparse 29..31, run 32, match 33, rc 34..36
     static constexpr unsigned NUM_EXPERTS = 37;
     static constexpr std::array<unsigned, 5> orbit_orders{10, 12, 15, 18, 22};
 
@@ -290,7 +293,7 @@ class PredictorV3 {
     static void eval_rc_exact(const std::vector<std::uint16_t>& tbl, std::uint64_t ctx, unsigned len, unsigned smooth, Distribution& out) {
         const std::uint64_t m = word_mask(len); std::array<std::uint64_t, 4> c{};
         for (unsigned b = 0; b < 4; ++b) { const auto w = ((ctx << 2) | b) & m; const auto rc = reverse_word(w, len) ^ m; c[b] = (w == rc) ? tbl[w] : (std::uint64_t(tbl[w]) + tbl[rc]); }
-        const std::uint64_t rec = (UINT64_C(1) << 48) / ((c[0] + c[1] + c[2] + c[3]) * smooth + 4);
+        const std::uint64_t rec = ReciprocalLut::instance().get(c[0] + c[1] + c[2] + c[3], smooth);
         for (unsigned b = 0; b < 4; ++b) out[b] = static_cast<std::uint32_t>(((c[b] * smooth + 1) * rec) >> 32);
     }
     static void obs_rc_exact(std::vector<std::uint16_t>& tbl, std::uint64_t word, unsigned len, unsigned cap) {
@@ -309,7 +312,7 @@ class PredictorV3 {
         for (unsigned k = 0; k < 3; ++k) {
             const auto& c = ev[k];
             const std::uint64_t tot = c[0] + c[1] + c[2] + c[3];
-            const std::uint64_t rec = (UINT64_C(1) << 48) / (tot * smooth + 4);
+            const std::uint64_t rec = ReciprocalLut::instance().get(tot, smooth);
             for (unsigned b = 0; b < 4; ++b)
                 out3[k][b] = static_cast<std::uint32_t>(((c[b] * smooth + 1) * rec) >> 32);
         }
@@ -344,6 +347,16 @@ public:
     void reset() {
         ctx_ = 0; since_reset_ = 0; last_base_ = 0; run_len_ = 0;
         match_.reset();
+    }
+
+    void on_transcript_boundary() {
+        ctx_ = 0; since_reset_ = 0; last_base_ = 0; run_len_ = 0;
+        match_.reset();
+    }
+
+    void begin_new_page() {
+        reset();
+        match_.clear_page_positions();
     }
 
     Cdf predict(const Bytes& hist, std::size_t pos) {
@@ -390,7 +403,6 @@ public:
         const unsigned match_bin = match_len == 0 ? 0u : (match_len < 24u ? 1u : 2u);
         bucket_ = ((best_ord * 3u + match_bin) * 3u + ph) % 96u;
 
-        // 4-ary Log-linear + linear hybrid
         const auto& lt = weight_tables();
         std::array<std::int64_t, 4> log_mix{};
         std::array<std::uint64_t, 4> lin_mix{};
@@ -494,4 +506,4 @@ public:
     }
 };
 
-} // namespace v4zip::detail
+}
