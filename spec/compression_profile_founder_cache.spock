@@ -1,0 +1,184 @@
+const FREEZE_FOUNDER_STORE: Bool;
+const UNBOUNDED_READS_TAG: Int;
+
+type Base = 0..=3;
+type Profile = 0..=1;
+
+fn encode_flags(cont: Bool, pers: Bool, prof: Int) -> Int {
+    let b0 = if cont { 1 } else { 0 };
+    let b1 = if pers { 2 } else { 0 };
+    let b2 = if prof == 1 { 4 } else { 0 };
+    b0 + b1 + b2
+}
+
+fn decode_cont(flags: Int) -> Bool {
+    (flags % 2) == 1
+}
+
+fn decode_pers(flags: Int) -> Bool {
+    ((flags / 2) % 2) == 1
+}
+
+fn decode_prof(flags: Int) -> Int {
+    (flags / 4) % 2
+}
+
+struct FounderProfileState {
+    founder_bases: Seq<Base>,
+    delta1_bases: Seq<Base>,
+    delta2_bases: Seq<Base>,
+    profile: Profile,
+    continuation: Bool,
+    persistent_1hop: Bool,
+    emitted_flags: Int,
+    cached_store: Seq<Base>,
+    store_frozen: Bool,
+    decoded_d1: Seq<Base>,
+    decoded_d2: Seq<Base>,
+    step: Int,
+}
+
+impl FounderProfileState {
+    action init() -> FounderProfileState {
+        let f0 = one_of(0..=3);
+        let f1 = one_of(0..=3);
+        let m1 = one_of(0..=3);
+        let m2 = one_of(0..=3);
+        let prof = one_of(0..=1);
+        let cont = one_of({false, true});
+        let pers = one_of({false, true});
+        let flg = encode_flags(cont, pers, prof);
+        FounderProfileState {
+            founder_bases: [f0, f1],
+            delta1_bases: [f0, m1],
+            delta2_bases: [m2, f1],
+            profile: prof,
+            continuation: cont,
+            persistent_1hop: pers,
+            emitted_flags: flg,
+            cached_store: [f0, f1],
+            store_frozen: FREEZE_FOUNDER_STORE,
+            decoded_d1: [],
+            decoded_d2: [],
+            step: 0,
+        }
+    }
+
+    action decode_next_delta(self) -> FounderProfileState {
+        require self.step < 2;
+        let page_offset = self.cached_store.len();
+        let out = if self.step == 0 {
+            let ref0 = self.cached_store[page_offset - 2];
+            [ref0, self.delta1_bases[1]]
+        } else {
+            let ref1 = self.cached_store[page_offset - 1];
+            [self.delta2_bases[0], ref1]
+        };
+        let next_store = if self.store_frozen {
+            self.cached_store
+        } else {
+            self.cached_store ++ [(out[0] + 1) % 4, (out[1] + 1) % 4]
+        };
+        let next_d1 = if self.step == 0 { out } else { self.decoded_d1 };
+        let next_d2 = if self.step == 1 { out } else { self.decoded_d2 };
+        Self {
+            ..self,
+            cached_store: next_store,
+            decoded_d1: next_d1,
+            decoded_d2: next_d2,
+            step: self.step + 1,
+        }
+    }
+
+    action next(self) -> FounderProfileState {
+        self.decode_next_delta()
+    }
+
+    fn is_done(self) -> Bool {
+        self.step == 2
+    }
+
+    fn flags_orthogonal_and_max_default_identical(self) -> Bool {
+        let legacy_flags = (if self.continuation { 1 } else { 0 })
+            + (if self.persistent_1hop { 2 } else { 0 });
+        self.emitted_flags >= 0
+        && self.emitted_flags <= 7
+        && decode_cont(self.emitted_flags) == self.continuation
+        && decode_pers(self.emitted_flags) == self.persistent_1hop
+        && decode_prof(self.emitted_flags) == self.profile
+        && ((self.profile == 0) ==> (self.emitted_flags == legacy_flags))
+    }
+
+    fn frozen_founder_cache_reusable_1hop_exact(self) -> Bool {
+        (self.step == 2)
+        ==> (self.cached_store == self.founder_bases
+             && self.decoded_d1 == self.delta1_bases
+             && self.decoded_d2 == self.delta2_bases)
+    }
+}
+
+model verify_compression_profile_and_founder_cache {
+    const FREEZE_FOUNDER_STORE = true;
+    const UNBOUNDED_READS_TAG = 0;
+    init = FounderProfileState::init;
+    next = FounderProfileState::next;
+    terminal = FounderProfileState::is_done;
+    invariants = [
+        FounderProfileState::flags_orthogonal_and_max_default_identical,
+        FounderProfileState::frozen_founder_cache_reusable_1hop_exact,
+    ];
+}
+
+model bug_unfrozen_founder_store_corrupts_second_delta {
+    ..verify_compression_profile_and_founder_cache;
+    const FREEZE_FOUNDER_STORE = false;
+    expect = invariant(FounderProfileState::frozen_founder_cache_reusable_1hop_exact);
+}
+
+struct UnboundedFounderReuseState {
+    founder_len: Nat,
+    cached_len: Nat,
+    frozen: Bool,
+    delta_reads: Nat,
+}
+
+impl UnboundedFounderReuseState {
+    action init() -> UnboundedFounderReuseState {
+        UnboundedFounderReuseState {
+            founder_len: 131072,
+            cached_len: 131072,
+            frozen: true,
+            delta_reads: 0,
+        }
+    }
+
+    action serve_1hop_delta_read(self) -> UnboundedFounderReuseState {
+        let delta_bases = one_of(1..=4);
+        let next_len = if self.frozen {
+            self.cached_len
+        } else {
+            self.cached_len + delta_bases.to_nat()
+        };
+        Self {
+            ..self,
+            cached_len: next_len,
+            delta_reads: self.delta_reads + 1,
+        }
+    }
+
+    action next(self) -> UnboundedFounderReuseState {
+        self.serve_1hop_delta_read()
+    }
+
+    fn founder_offset_invariant_across_unbounded_reads(self) -> Bool {
+        self.frozen && self.cached_len == self.founder_len && self.founder_len == 131072
+    }
+}
+
+model prove_unbounded_1hop_founder_reuse {
+    const FREEZE_FOUNDER_STORE = true;
+    init = UnboundedFounderReuseState::init;
+    next = UnboundedFounderReuseState::next;
+    invariants = [UnboundedFounderReuseState::founder_offset_invariant_across_unbounded_reads];
+    deadlock = false;
+}

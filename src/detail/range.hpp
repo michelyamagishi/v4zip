@@ -27,6 +27,12 @@ public:
         range_=unit*(cdf[symbol+1]-cdf[symbol]);
         while(range_<(1u<<24)) {range_<<=8; shift();}
     }
+    void put_span(unsigned symbol,const std::uint32_t* cdf) {
+        const auto unit=range_>>16;
+        low_+=std::uint64_t(unit)*cdf[symbol];
+        range_=unit*(cdf[symbol+1]-cdf[symbol]);
+        while(range_<(1u<<24)) {range_<<=8; shift();}
+    }
     Bytes finish() {for(unsigned i=0;i<5;++i) shift(); return std::move(data_);}
 private:
     void shift() {
@@ -70,6 +76,17 @@ public:
         if(value>=scale) throw std::runtime_error("Invalid DNA range code");
         auto it=std::upper_bound(cdf.begin()+1,cdf.end()-1,value);
         const unsigned symbol=static_cast<unsigned>(it-cdf.begin()-1);
+        code_-=unit*cdf[symbol];
+        range_=unit*(cdf[symbol+1]-cdf[symbol]);
+        while(range_<(1u<<24)) {range_<<=8;code_=(code_<<8)|read();}
+        return symbol;
+    }
+    unsigned get_span(const std::uint32_t* cdf,unsigned symbol_count) {
+        const auto unit=range_>>16;
+        const auto value=code_/unit;
+        if(value>=scale) throw std::runtime_error("Invalid DNA range code");
+        auto it=std::upper_bound(cdf+1,cdf+symbol_count,value);
+        const unsigned symbol=static_cast<unsigned>(it-cdf-1);
         code_-=unit*cdf[symbol];
         range_=unit*(cdf[symbol+1]-cdf[symbol]);
         while(range_<(1u<<24)) {range_<<=8;code_=(code_<<8)|read();}
